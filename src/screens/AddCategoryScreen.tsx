@@ -7,6 +7,7 @@ import { Category, CategoryType } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
+import { createId } from '../utils/id';
 import { colorFor, softFor } from '../theme/theme';
 
 import { Card } from '../components/Card';
@@ -46,7 +47,7 @@ export function AddCategoryScreen({ editingId }: AddCategoryScreenProps) {
   function save() {
     if (!name.trim()) return;
     const cat: Category = {
-      id: editing?.id || ('cat-custom-' + Date.now()),
+      id: editing?.id || createId('cat-custom'),
       name: name.trim(),
       type,
       icon,

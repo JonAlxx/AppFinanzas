@@ -1,6 +1,7 @@
 import { NativeModules } from 'react-native';
-import { AppState } from '../data/types';
-import { computeAccountBalance, getCardCutoffProjection, upcomingPayments } from '../data/selectors';
+import { AppState, Transaction } from '../data/types';
+import { collapseDebtPairs, countsAsExpense, getCashflowContext } from '../data/cashflow';
+import { computeAccountBalance, getCardCutoffProjection, visibleUpcomingPayments } from '../data/selectors';
 import { catById, labelType } from '../data/catalog';
 
 // Coincide con montos monetarios (con o sin signo, con separador de miles y decimales)
@@ -69,11 +70,15 @@ export function updateWidgetData(state: AppState) {
     const daysLeft = Math.max(0, lastDayOfMonth - now.getDate());
     const budgetDaysLeft = `${daysLeft} días restantes (${currentMonthName})`;
 
+    // Criterio único: pagos de TDC y transferencias internas no son gasto ni ingreso.
+    const cashflow = getCashflowContext(state.accounts, state.transactions);
+    const isExpense = (tx: Transaction) => countsAsExpense(tx, cashflow);
+
     const activeBudgets = state.budgets.map(b => {
       const cat = catById(b.categoryId, state.customCategories);
       const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
       const spent = state.transactions.reduce((sum, tx) => (
-        tx.type === 'EXPENSE' && tx.categoryId === b.categoryId && tx.date >= monthStart && tx.date <= now.getTime()
+        isExpense(tx) && tx.categoryId === b.categoryId && tx.date >= monthStart && tx.date <= now.getTime()
           ? sum + Math.abs(tx.amount)
           : sum
       ), 0);
@@ -107,7 +112,7 @@ export function updateWidgetData(state: AppState) {
 
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     for (const tx of state.transactions) {
-      if (tx.type === 'EXPENSE' && tx.date >= monthStart && tx.date <= now.getTime()) {
+      if (isExpense(tx) && tx.date >= monthStart && tx.date <= now.getTime()) {
         const val = Math.abs(tx.amount);
         totalExpensesThisMonth += val;
         const cId = tx.categoryId || 'other';
@@ -130,7 +135,7 @@ export function updateWidgetData(state: AppState) {
     const categoryTotal = `$${(totalExpensesThisMonth / 100).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     // 6. Pagos y Recordatorios (Fechas Futuras Dinámicas a partir de HOY)
-    const upcoming = upcomingPayments(state.recurring || [], 30, 2);
+    const upcoming = visibleUpcomingPayments(state.recurring || [], state.accounts, state.transactions, 30, 2);
     const p1 = upcoming[0];
     const p2 = upcoming[1];
     const p1DateObj = p1 ? new Date(p1.date) : null;
@@ -141,7 +146,8 @@ export function updateWidgetData(state: AppState) {
     const paymentLine2 = p2 ? `${p2DateStr} · ${p2.rule.note || 'Pago'}: -$${(p2.rule.amount / 100).toFixed(2)}` : '';
 
     // 7. Movimientos Recientes
-    const sortedTxs = [...state.transactions].sort((a, b) => b.date - a.date);
+    // Un pago de TDC (par EXPENSE + INCOME) ocupa una sola fila: el gasto desde la cuenta origen.
+    const sortedTxs = collapseDebtPairs(state.transactions, state.accounts).slice().sort((a, b) => b.date - a.date);
     const tx1 = sortedTxs[0];
     const tx2 = sortedTxs[1];
     const recentTx1Name = tx1 ? (tx1.note || 'Transacción') : 'Sin movimientos';
@@ -162,7 +168,7 @@ export function updateWidgetData(state: AppState) {
     let weeklyExpensesCents = 0;
 
     for (const tx of state.transactions) {
-      if (tx.type === 'EXPENSE') {
+      if (isExpense(tx)) {
         if (tx.date >= todayStart && tx.date <= now.getTime()) {
           todayExpensesCents += Math.abs(tx.amount);
         }

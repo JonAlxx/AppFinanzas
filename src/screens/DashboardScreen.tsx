@@ -8,7 +8,7 @@ import { fmtMXN } from '../data/format';
 import { Recurring } from '../data/types';
 import {
   computeAccountBalance, computeBalanceSummary, computeTotalsForAccounts, dailySeries,
-  isCreditAccount, isDebitAccount, isCashAccount, spentByCategory, upcomingPayments,
+  isCreditAccount, isDebitAccount, isCashAccount, spentByCategory, visibleUpcomingPayments,
   getCardTypeForAccount,
 } from '../data/selectors';
 import { useAppState } from '../state/AppStateContext';
@@ -17,6 +17,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { colorFor, softFor } from '../theme/theme';
 
 import { Card } from '../components/Card';
+import { CardPaymentOccurrence, CardPaymentSheet } from '../components/CardPaymentSheet';
 import { ProgressBar } from '../components/ProgressBar';
 import { SectionTitle } from '../components/SectionTitle';
 import { TransactionRow } from '../components/TransactionRow';
@@ -92,6 +93,7 @@ export function DashboardScreen() {
 
   const [showOrderSheet, setShowOrderSheet] = useState(false);
   const [selectedUpcoming, setSelectedUpcoming] = useState<{ rule: Recurring; date: number } | null>(null);
+  const [cardPaymentTarget, setCardPaymentTarget] = useState<CardPaymentOccurrence | null>(null);
   const [detailSection, setDetailSection] = useState<string | null>(null);
   const [activeTx, setActiveTx] = useState<any>(null);
   const [showHealthSheet, setShowHealthSheet] = useState(false);
@@ -126,23 +128,23 @@ export function DashboardScreen() {
   }, [vouchersAccounts, transactions]);
 
   const debitTotals = useMemo(
-    () => computeTotalsForAccounts(debitBalance, debitAccounts.map(a => a.id), transactions, 30),
+    () => computeTotalsForAccounts(debitBalance, debitAccounts.map(a => a.id), transactions, 30, accounts),
     [debitBalance, debitAccounts, transactions]
   );
   const cashTotals = useMemo(
-    () => computeTotalsForAccounts(cashBalance, cashAccounts.map(a => a.id), transactions, 30),
+    () => computeTotalsForAccounts(cashBalance, cashAccounts.map(a => a.id), transactions, 30, accounts),
     [cashBalance, cashAccounts, transactions]
   );
   const savingsTotals = useMemo(
-    () => computeTotalsForAccounts(savingsBalance, savingsAccounts.map(a => a.id), transactions, 30),
+    () => computeTotalsForAccounts(savingsBalance, savingsAccounts.map(a => a.id), transactions, 30, accounts),
     [savingsBalance, savingsAccounts, transactions]
   );
   const investmentTotals = useMemo(
-    () => computeTotalsForAccounts(investmentBalance, investmentAccounts.map(a => a.id), transactions, 30),
+    () => computeTotalsForAccounts(investmentBalance, investmentAccounts.map(a => a.id), transactions, 30, accounts),
     [investmentBalance, investmentAccounts, transactions]
   );
   const vouchersTotals = useMemo(
-    () => computeTotalsForAccounts(vouchersBalance, vouchersAccounts.map(a => a.id), transactions, 30),
+    () => computeTotalsForAccounts(vouchersBalance, vouchersAccounts.map(a => a.id), transactions, 30, accounts),
     [vouchersBalance, vouchersAccounts, transactions]
   );
   const creditStats = useMemo(() => {
@@ -164,7 +166,11 @@ export function DashboardScreen() {
     };
   }, [creditAccounts, transactions]);
   
-  const nextPayments = useMemo(() => upcomingPayments(recurring, 7, 3), [recurring]);
+  // Omite el recordatorio automático de una TDC sin pago exigible pendiente.
+  const nextPayments = useMemo(
+    () => visibleUpcomingPayments(recurring, accounts, transactions, 7, 3),
+    [recurring, accounts, transactions],
+  );
 
   const urgentPayments = useMemo(() => {
     return nextPayments.filter(p => {
@@ -183,7 +189,7 @@ export function DashboardScreen() {
     if (budgets.length > 0) {
       budgets.forEach(b => {
         totalBudgetLimit += b.limit;
-        totalBudgetSpent += spentByCategory(transactions, b.categoryId, 30);
+        totalBudgetSpent += spentByCategory(transactions, b.categoryId, 30, accounts);
       });
       if (totalBudgetLimit > 0) {
         const ratio = totalBudgetSpent / totalBudgetLimit;
@@ -249,6 +255,12 @@ export function DashboardScreen() {
   }, [budgets, transactions, goals, creditStats]);
 
   function confirmPayment(p: { rule: Recurring; date: number }) {
+    // Recordatorio automático de TDC: se paga desde una cuenta origen, nunca como gasto sobre la tarjeta.
+    if (p.rule.autoCreditCardId) {
+      setSelectedUpcoming(null);
+      setCardPaymentTarget(p);
+      return;
+    }
     const isIncome = p.rule.type === 'INCOME';
     const acc = accounts.find(a => a.id === p.rule.accountId);
 
@@ -298,12 +310,12 @@ export function DashboardScreen() {
     () => [...transactions].sort((a, b) => b.date - a.date).slice(0, 4),
     [transactions]
   );
-  const series = useMemo(() => dailySeries(transactions, 7, 'EXPENSE'), [transactions]);
+  const series = useMemo(() => dailySeries(transactions, 7, 'EXPENSE', accounts), [transactions, accounts]);
   const unread = notifications.filter(n => !n.read).length;
   const activeBudgets = useMemo(() => {
     return budgets.map(b => {
       const cat = catById(b.categoryId, state.customCategories);
-      const spent = spentByCategory(transactions, b.categoryId, 30);
+      const spent = spentByCategory(transactions, b.categoryId, 30, accounts);
       return { ...b, cat, spent, pct: (spent / b.limit) * 100 };
     }).sort((a, b) => b.pct - a.pct).slice(0, 3);
   }, [budgets, transactions, state.customCategories]);
@@ -2245,6 +2257,14 @@ export function DashboardScreen() {
           </View>
         </ScrollView>
       </Sheet>
+
+      {/* Confirmación de pago de TDC (regla automática): par origen → tarjeta */}
+      <CardPaymentSheet
+        open={cardPaymentTarget !== null}
+        onClose={() => setCardPaymentTarget(null)}
+        cardId={cardPaymentTarget?.rule.autoCreditCardId ?? null}
+        occurrence={cardPaymentTarget}
+      />
     </View>
   );
 }

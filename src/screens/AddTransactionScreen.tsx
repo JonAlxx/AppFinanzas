@@ -1,17 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Animated, Pressable, ScrollView, Text, TextInput, View, KeyboardAvoidingView, Platform,
+  Alert, Animated, Pressable, ScrollView, Text, TextInput, View, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { allCategories, catById } from '../data/catalog';
+import { buildCardPaymentPair } from '../data/cardPayments';
+import { createId } from '../utils/id';
 import { dayLabel, fmtMXN } from '../data/format';
 import { TransactionType } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
 import { colorFor, softFor } from '../theme/theme';
-import { computeAccountBalance } from '../data/selectors';
+import { availableFundsForAccount } from '../data/selectors';
 
 import { AccountBadge, CategoryBadge } from '../components/Badges';
 import { AccountPickerSheet } from '../components/AccountPickerSheet';
@@ -106,14 +108,20 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
   // Effective transaction amount in cents (uses total con interés when MCI is active and custom input is entered)
   const effectiveTxCents = isMciActive && mciTotalCents > 0 ? mciTotalCents : amtCents;
 
-  const availableFunds = useMemo(() => {
-    if (!acc) return 0;
-    const bal = computeAccountBalance(acc, state.transactions);
-    if (acc.type === 'CREDIT_CARD') {
-      return (acc.limit || 0) + bal;
-    }
-    return bal;
-  }, [acc, state.transactions]);
+  // Al editar, el impacto del movimiento original se devuelve antes de validar fondos.
+  const availableFunds = useMemo(
+    () => (acc ? availableFundsForAccount(acc, state.transactions, editingId) : 0),
+    [acc, state.transactions, editingId],
+  );
+
+  // Movimiento de un par (pago de TDC): cuentas y tipo bloqueados; monto y nota se sincronizan en ambos lados.
+  const isPairedEdit = !!editingTx?.transferPairId;
+  function warnPairedLocked() {
+    Alert.alert(
+      'Movimiento vinculado',
+      'Este movimiento forma parte de un pago de tarjeta. Puedes cambiar el monto y la nota (se actualizan en ambos lados), pero no las cuentas ni el tipo. Para cambiarlas, elimina el pago y regístralo de nuevo.',
+    );
+  }
 
   const hasSufficientFunds = type === 'INCOME' || availableFunds >= effectiveTxCents;
 
@@ -137,33 +145,18 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
     if (!canSave) { triggerShake(); return; }
     const isTransferToCreditCard = type === 'TRANSFER' && dest?.type === 'CREDIT_CARD';
 
-    if (isTransferToCreditCard && !editingId) {
-      // Automatically convert transfer to credit card into paired card payment transactions
-      const expenseTx = {
-        id: 't-exp-' + Date.now(),
-        type: 'EXPENSE' as const,
-        amount: Math.round(amtNum * 100),
-        date,
-        accountId,
-        categoryId: 'cat-debt',
-        note: note || `Pago de tarjeta: ${dest.name}`,
-        destinationAccountId: null,
-        destinationGoalId: null,
-      };
-      dispatch({ type: 'ADD_TX', tx: expenseTx });
-
-      const incomeTx = {
-        id: 't-inc-' + (Date.now() + 1),
-        type: 'INCOME' as const,
-        amount: Math.round(amtNum * 100),
-        date,
-        accountId: destAccountId,
-        categoryId: 'cat-debt',
-        note: `Abono por pago recibido`,
-        destinationAccountId: null,
-        destinationGoalId: null,
-      };
-      dispatch({ type: 'ADD_TX', tx: incomeTx });
+    if (isTransferToCreditCard && !editingId && dest) {
+      // Transferencia a TDC = pago de tarjeta: par EXPENSE (origen) + INCOME (TDC) con transferPairId compartido.
+      dispatch({
+        type: 'ADD_TXS',
+        txs: buildCardPaymentPair({
+          sourceAccountId: accountId,
+          card: dest,
+          amount: amtCents,
+          date,
+          note: note || null,
+        }),
+      });
     } else {
       const isMci = type === 'EXPENSE' && acc?.type === 'CREDIT_CARD' && isMciActive;
       const isMsi = type === 'EXPENSE' && acc?.type === 'CREDIT_CARD' && isMsiActive;
@@ -174,7 +167,7 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
         : undefined;
 
       const tx = {
-        id: editingId || ('t' + Date.now()),
+        id: editingId || createId('tx'),
         type,
         amount: finalAmountCents,
         date,
@@ -187,6 +180,11 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
         mciMonths: isMci && mciMonths ? mciMonths : undefined,
         mciBaseAmount: isMci ? mciBaseCents : undefined,
         mciInterestRate: isMci ? mciRate : undefined,
+        // Al editar se conservan los vínculos contables (par de pago TDC, liquidación MSI).
+        transferPairId: editingTx?.transferPairId,
+        sourceGoalId: editingTx?.sourceGoalId,
+        isEarlySettled: editingTx?.isEarlySettled,
+        settledByTxId: editingTx?.settledByTxId,
       };
       dispatch({ type: editingId ? 'UPDATE_TX' : 'ADD_TX', tx });
     }
@@ -303,7 +301,11 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
               return (
                 <Pressable
                   key={tt.id}
-                  onPress={() => { setType(tt.id); setCategoryId(null); }}
+                  onPress={() => {
+                    if (isPairedEdit) { warnPairedLocked(); return; }
+                    setType(tt.id); setCategoryId(null);
+                  }}
+                  accessibilityState={{ disabled: isPairedEdit, selected: active }}
                   style={{
                     flex: 1, paddingVertical: 10, paddingHorizontal: 8,
                     borderRadius: 10,
@@ -344,7 +346,7 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
           <FormRow
             icon="wallet"
             label={type === 'TRANSFER' ? 'Desde' : 'Cuenta'}
-            onPress={() => setShowAccountPicker(true)}
+            onPress={() => (isPairedEdit ? warnPairedLocked() : setShowAccountPicker(true))}
           >
             {type === 'INCOME' && targetGoalId && state.goals.find(g => g.id === targetGoalId) ? (() => {
               const g = state.goals.find(x => x.id === targetGoalId)!;
@@ -379,7 +381,7 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
 
           {type === 'TRANSFER' ? (
             <>
-              <FormRow icon="arrow-up-right" label="Hacia" onPress={() => setShowDestPicker(true)}>
+              <FormRow icon="arrow-up-right" label="Hacia" onPress={() => (isPairedEdit ? warnPairedLocked() : setShowDestPicker(true))}>
                 {targetGoalId && state.goals.find(g => g.id === targetGoalId) ? (() => {
                   const g = state.goals.find(x => x.id === targetGoalId)!;
                   const gAcc = state.accounts.find(a => a.id === g.accountId);
@@ -854,7 +856,9 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
         selectedGoalId={type === 'INCOME' ? targetGoalId : null}
         onSelectGoal={(goalId) => {
           const g = state.goals.find(x => x.id === goalId);
-          if (g) {
+          if (g && !g.accountId) {
+            Alert.alert('Meta sin cuenta', 'Esta meta perdió su cuenta vinculada. Edítala para asignarle una antes de abonar.');
+          } else if (g?.accountId) {
             setAccountId(g.accountId);
             setTargetGoalId(g.id);
           }
@@ -878,7 +882,9 @@ export function AddTransactionScreen({ initialType = 'EXPENSE', editingId }: Add
         selectedGoalId={targetGoalId}
         onSelectGoal={(goalId) => {
           const g = state.goals.find(x => x.id === goalId);
-          if (g) {
+          if (g && !g.accountId) {
+            Alert.alert('Meta sin cuenta', 'Esta meta perdió su cuenta vinculada. Edítala para asignarle una antes de abonar.');
+          } else if (g?.accountId) {
             setTargetGoalId(g.id);
             setDestAccountId(g.accountId);
           }

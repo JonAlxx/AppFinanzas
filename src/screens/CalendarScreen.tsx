@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { catById, subscriptionBrandFor } from '../data/catalog';
+import { buildCardPaymentPair, cardPaymentSourceAccounts } from '../data/cardPayments';
 import { fmtMXN } from '../data/format';
-import { ruleOccursOnDate, getCardCutoffProjection, CardCutoffProjection } from '../data/selectors';
+import { clampDayToMonth, computeAccountBalance, ruleOccursOnDate, getCardCutoffProjection, CardCutoffProjection } from '../data/selectors';
 import { Recurring } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
@@ -16,6 +17,9 @@ import { EmptyState } from '../components/EmptyState';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { SubscriptionBadge } from '../components/SubscriptionBadge';
 import { Sheet } from '../components/Sheet';
+import { CardPaymentOccurrence, CardPaymentSheet } from '../components/CardPaymentSheet';
+import { createId } from '../utils/id';
+import { addDays } from '../utils/dates';
 import { Icon } from '../icons/Icon';
 
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -93,6 +97,7 @@ export function CalendarScreen() {
   const [viewMonth, setViewMonth] = useState(new Date().getMonth()); // 0-11
   const [selectedDate, setSelectedDate] = useState<number>(today);
   const [selectedUpcoming, setSelectedUpcoming] = useState<{ rule: Recurring; date: number } | null>(null);
+  const [cardPaymentTarget, setCardPaymentTarget] = useState<CardPaymentOccurrence | null>(null);
 
   // Card Payment Modal states
   const [cardPaymentModalProj, setCardPaymentModalProj] = useState<CardCutoffProjection | null>(null);
@@ -114,26 +119,28 @@ export function CalendarScreen() {
     if (payAmtCents <= 0) return;
 
     const now = Date.now();
-    const sourceAcc = state.accounts.find(a => a.id === sourceAccId) || state.accounts.find(a => a.type !== 'CREDIT_CARD');
+    const sourceAcc = cardPaymentSourceAccounts(state.accounts, cardAcc.id).find(a => a.id === sourceAccId);
 
-    if (sourceAcc && sourceAcc.id !== cardAcc.id) {
+    if (sourceAcc) {
+      const sourceBalance = computeAccountBalance(sourceAcc, state.transactions);
+      if (sourceBalance < payAmtCents) {
+        Alert.alert(
+          'Saldo insuficiente',
+          `La cuenta "${sourceAcc.name}" tiene ${fmtMXN(sourceBalance)} y el pago es de ${fmtMXN(payAmtCents)}.`,
+        );
+        return;
+      }
+      // Par contable: EXPENSE en origen + INCOME en la TDC (cat-debt + transferPairId).
       dispatch({
-        type: 'ADD_TX',
-        tx: {
-          id: 'tx-' + now,
-          type: 'TRANSFER',
-          amount: payAmtCents,
-          date: now,
-          accountId: sourceAcc.id,
-          destinationAccountId: cardAcc.id,
-          note: `Pago de tarjeta ${cardAcc.name}`,
-        },
+        type: 'ADD_TXS',
+        txs: buildCardPaymentPair({ sourceAccountId: sourceAcc.id, card: cardAcc, amount: payAmtCents, date: now }),
       });
     } else {
+      // Sin cuenta origen registrada: abono externo directo a la tarjeta.
       dispatch({
         type: 'ADD_TX',
         tx: {
-          id: 'tx-' + now,
+          id: createId('tx'),
           type: 'INCOME',
           amount: payAmtCents,
           date: now,
@@ -149,6 +156,12 @@ export function CalendarScreen() {
   }
 
   function confirmPayment(p: { rule: Recurring; date: number }) {
+    // Recordatorio automático de TDC: nunca se registra como gasto sobre la tarjeta.
+    if (p.rule.autoCreditCardId) {
+      setSelectedUpcoming(null);
+      setCardPaymentTarget(p);
+      return;
+    }
     const now = new Date();
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
@@ -220,8 +233,9 @@ export function CalendarScreen() {
   const cardCutoffDayMap = useMemo(() => {
     const map = new Map<number, CardCutoffProjection[]>();
     for (const proj of creditCardProjections) {
-      const sd = Math.min(28, Math.max(1, proj.account.statementDay || 1));
-      const pd = proj.account.paymentDay ? Math.min(28, Math.max(1, proj.account.paymentDay)) : null;
+      // Días 29–31 se ajustan al último día real del mes visible.
+      const sd = clampDayToMonth(viewYear, viewMonth, proj.account.statementDay || 1);
+      const pd = proj.account.paymentDay ? clampDayToMonth(viewYear, viewMonth, proj.account.paymentDay) : null;
 
       const existingSd = map.get(sd) || [];
       if (!existingSd.includes(proj)) existingSd.push(proj);
@@ -234,7 +248,7 @@ export function CalendarScreen() {
       }
     }
     return map;
-  }, [creditCardProjections]);
+  }, [creditCardProjections, viewYear, viewMonth]);
 
   // Projections for selected date
   const selectedDayCutoffProjections = useMemo(() => {
@@ -258,7 +272,7 @@ export function CalendarScreen() {
     const targetSd = creditAccounts.length > 0
       ? (creditAccounts[0].paymentDay || creditAccounts[0].statementDay || 15)
       : 1;
-    setSelectedDate(new Date(y, m, Math.min(28, Math.max(1, targetSd))).getTime());
+    setSelectedDate(new Date(y, m, clampDayToMonth(y, m, targetSd)).getTime());
   }
 
   const totalSelected = selectedRules.reduce((s, r) => s + (r.type === 'INCOME' ? r.amount : -r.amount), 0);
@@ -410,7 +424,7 @@ export function CalendarScreen() {
             {(() => {
               const d = new Date(selectedDate);
               if (selectedDate === today) return 'Hoy';
-              if (selectedDate === today + 86400000) return 'Mañana';
+              if (selectedDate === addDays(today, 1)) return 'Mañana';
               return `${d.getDate()} de ${MONTHS[d.getMonth()]}`;
             })()}
           </Text>
@@ -418,8 +432,8 @@ export function CalendarScreen() {
           {/* Credit Card Cutoff / Payment Projection Cards */}
           {selectedDayCutoffProjections.map((proj) => {
             const selDayNum = new Date(selectedDate).getDate();
-            const sd = Math.min(28, Math.max(1, proj.account.statementDay || 1));
-            const pd = proj.account.paymentDay ? Math.min(28, Math.max(1, proj.account.paymentDay)) : null;
+            const sd = clampDayToMonth(viewYear, viewMonth, proj.account.statementDay || 1);
+            const pd = proj.account.paymentDay ? clampDayToMonth(viewYear, viewMonth, proj.account.paymentDay) : null;
 
             const isPaymentView = pd != null && pd === selDayNum && pd !== sd;
             const cardThemeColor = isPaymentView ? t.green : t.indigo;
@@ -691,7 +705,7 @@ export function CalendarScreen() {
             const pdDay = startOfDay(confirmedTx.date);
             const todayDay = startOfDay(Date.now());
             if (pdDay === todayDay) return 'hoy';
-            if (pdDay === todayDay - 86400000) return 'ayer';
+            if (pdDay === addDays(todayDay, -1)) return 'ayer';
             return `el ${pd.getDate()} de ${MONTHS[pd.getMonth()]}`;
           })() : null;
 
@@ -891,7 +905,7 @@ export function CalendarScreen() {
           const periodAmt = cardPaymentModalProj.periodObligationCents;
           const totalDebt = cardPaymentModalProj.totalCardDebtCents;
 
-          const debitAccounts = state.accounts.filter(a => a.id !== cardAcc.id);
+          const debitAccounts = cardPaymentSourceAccounts(state.accounts, cardAcc.id);
           const currentSourceAccId = fromAccountId || (debitAccounts[0]?.id || '');
 
           return (
@@ -1025,6 +1039,14 @@ export function CalendarScreen() {
           );
         })()}
       </Sheet>
+
+      {/* Confirmación de la regla automática de TDC: par origen → tarjeta */}
+      <CardPaymentSheet
+        open={cardPaymentTarget !== null}
+        onClose={() => setCardPaymentTarget(null)}
+        cardId={cardPaymentTarget?.rule.autoCreditCardId ?? null}
+        occurrence={cardPaymentTarget}
+      />
     </View>
   );
 }

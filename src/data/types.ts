@@ -43,9 +43,14 @@ export interface Account {
   paymentDay?: number;
   customBrandName?: string;
   customBrandColor?: string;
+  /** Saldo al corte capturado manualmente (centavos). Solo se respeta si `statementBalanceSetAt` cae en el ciclo vigente. */
   statementBalance?: number;
+  /** ms en que se capturó `statementBalance`. Datos antiguos sin esta marca se ignoran en el cálculo (no se sabe a qué corte pertenecen). */
+  statementBalanceSetAt?: number;
   interestRate?: number;
   statementMinimumPayment?: number;
+  /** TDC: generar la regla recurrente automática de pago. `undefined` = true (retrocompatible). */
+  autoPayReminder?: boolean;
 }
 
 export interface Transaction {
@@ -57,7 +62,10 @@ export interface Transaction {
   destinationAccountId?: string | null;
   categoryId?: string | null;
   note?: string | null;
+  /** Abono a meta (TRANSFER/INCOME): suma `amount` a `goal.current`. */
   destinationGoalId?: string | null;
+  /** Retiro de meta: resta `amount` de `goal.current`. Ausente en datos antiguos (ver migrateLegacyGoalWithdrawals). */
+  sourceGoalId?: string | null;
   msiMonths?: number; // For Meses Sin Intereses
   mciMonths?: number; // For Meses Con Intereses
   mciInterestRate?: number; // For Meses Con Intereses (%)
@@ -88,7 +96,8 @@ export interface SavingsGoal {
   name: string;
   target: number;
   current: number;
-  accountId: string;
+  /** Cuenta donde vive el ahorro. `undefined` si la cuenta fue eliminada (hay que reasignarla). */
+  accountId?: string;
   deadline: number | null;
   color: string;
   icon: string;
@@ -162,6 +171,12 @@ export interface AppState {
   notificationMinute2?: number;
   notificationFrequency?: 'once' | 'twice' | string;
   customBrands?: { id: string; name: string; color: string }[];
+  /**
+   * Registro de deduplicación de alertas in-app ya emitidas: clave determinista
+   * (p. ej. `budget-<id>-<inicioPeriodo>-80`) -> timestamp de emisión.
+   * Sobrevive al recorte de `notifications` para que una alerta no vuelva a saltar.
+   */
+  alertLog?: Record<string, number>;
 }
 
 export interface MonthPoint {

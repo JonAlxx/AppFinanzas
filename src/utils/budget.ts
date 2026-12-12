@@ -1,4 +1,39 @@
-import { Budget, Transaction } from '../data/types';
+import { Account, Budget, Transaction } from '../data/types';
+import { countsAsExpense, getCashflowContext } from '../data/cashflow';
+import { addDays, diffCalendarDays, startOfDay } from './dates';
+
+/**
+ * Límite efectivo del periodo: límite + sobrante acumulado (rollover), con piso en 0.
+ * Fuente única para BudgetsScreen y alertas in-app.
+ */
+export function effectiveBudgetLimit(budget: Pick<Budget, 'limit' | 'rollover'>): number {
+  const limit = Number.isFinite(budget.limit) ? budget.limit : 0;
+  const rollover = Number.isFinite(budget.rollover) ? (budget.rollover as number) : 0;
+  return Math.max(0, limit + rollover);
+}
+
+export interface BudgetProgress {
+  effectiveLimit: number;
+  spent: number;
+  /** Porcentaje usado del límite efectivo (100 si el límite es 0 y hay gasto). */
+  pct: number;
+  over: boolean;
+  /** Disponible si no se excede; monto excedido si `over`. */
+  remaining: number;
+}
+
+export function computeBudgetProgress(budget: Pick<Budget, 'limit' | 'rollover'>, spent: number): BudgetProgress {
+  const effectiveLimit = effectiveBudgetLimit(budget);
+  const over = spent > effectiveLimit;
+  const pct = effectiveLimit > 0 ? (spent / effectiveLimit) * 100 : (spent > 0 ? 100 : 0);
+  return {
+    effectiveLimit,
+    spent,
+    pct,
+    over,
+    remaining: over ? spent - effectiveLimit : effectiveLimit - spent,
+  };
+}
 
 // Helper to get the last day of a given month
 export function getLastDayOfMonth(y: number, m: number): number {
@@ -124,22 +159,22 @@ export function getPeriodBounds(
     periodLabel = 'Esta quincena';
   } else if (p === 'custom') {
     if (customType === 'duration') {
-      const val = customDurationValue ?? 3;
+      const val = Math.max(1, customDurationValue ?? 3);
       const unit = customDurationUnit || 'days';
-      const startDate = customStartDate || nowMs;
-      
-      const durationMs = val * (unit === 'weeks' ? 7 * 86400000 : 86400000);
-      
-      if (nowMs < startDate) {
-        currentStart = startDate;
-        currentEnd = startDate + durationMs;
-        prevStart = startDate - durationMs;
-        prevEnd = startDate;
+      // Periodos en días de calendario local (inmune a DST), anclados a las 00:00 del día inicial.
+      const startDay = startOfDay(customStartDate || nowMs);
+      const durationDays = val * (unit === 'weeks' ? 7 : 1);
+
+      if (nowMs < startDay) {
+        currentStart = startDay;
+        currentEnd = addDays(startDay, durationDays);
+        prevStart = addDays(startDay, -durationDays);
+        prevEnd = startDay;
       } else {
-        const periodsCount = Math.floor((nowMs - startDate) / durationMs);
-        currentStart = startDate + periodsCount * durationMs;
-        currentEnd = currentStart + durationMs;
-        prevStart = currentStart - durationMs;
+        const periodsCount = Math.floor(diffCalendarDays(startDay, nowMs) / durationDays);
+        currentStart = addDays(startDay, periodsCount * durationDays);
+        currentEnd = addDays(currentStart, durationDays);
+        prevStart = addDays(currentStart, -durationDays);
         prevEnd = currentStart;
       }
       
@@ -222,13 +257,17 @@ export function getPeriodBounds(
   return { currentStart, currentEnd, prevStart, prevEnd, daysRemaining, periodLabel };
 }
 
-// Helper to calculate spent in specific period
-export function spentInPeriod(txs: Transaction[], categoryId: string, startMs: number, endMs: number) {
+const NO_ACCOUNTS: Account[] = [];
+
+// Gasto de una categoría en un periodo. Excluye pagos de TDC / movimientos internos.
+export function spentInPeriod(
+  txs: Transaction[], categoryId: string, startMs: number, endMs: number, accounts: Account[] = NO_ACCOUNTS,
+) {
+  const ctx = getCashflowContext(accounts, txs);
   let sum = 0;
   for (const t of txs) {
-    if (t.type !== 'EXPENSE') continue;
     if (t.categoryId !== categoryId) continue;
-    if (t.date >= startMs && t.date < endMs) {
+    if (t.date >= startMs && t.date < endMs && countsAsExpense(t, ctx)) {
       sum += t.amount;
     }
   }

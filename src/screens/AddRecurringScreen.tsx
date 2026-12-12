@@ -9,6 +9,7 @@ import { Recurring, RecurringFrequency } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
+import { createId } from '../utils/id';
 import { colorFor, softFor } from '../theme/theme';
 
 import { AccountBadge, CategoryBadge } from '../components/Badges';
@@ -163,7 +164,7 @@ export function AddRecurringScreen({ editingId }: AddRecurringScreenProps) {
     }
 
     const rule: Recurring = {
-      id: editing?.id || ('rec-' + Date.now()),
+      id: editing?.id || createId('rec'),
       type: txType,
       amount: Math.round(amtNum * 100),
       accountId,

@@ -1,8 +1,53 @@
 import { Account, AppNotification, AppState, Budget, Category, Recurring, SavingsGoal, Transaction, UserProfile } from '../data/types';
 import { SEED_ACCOUNTS, SEED_BUDGETS, SEED_GOALS, SEED_NOTIFICATIONS, SEED_TRANSACTIONS } from '../data/seed';
+import { capNotifications, mergeAlertLog } from './inAppAlerts';
+import { migrateLegacyDebtPairs } from '../data/cashflow';
+import { applyGoalEffect, migrateLegacyGoalWithdrawals } from '../data/goals';
+import { planAccountDeletion } from './accountDeletion';
+
+function addTransaction(state: AppState, tx: Transaction): AppState {
+  if (state.transactions.some(t => t.id === tx.id)) {
+    return state;
+  }
+  return {
+    ...state,
+    transactions: [tx, ...state.transactions],
+    goals: applyGoalEffect(state.goals, tx, 1),
+  };
+}
+
+const legacyStamp = (id: string, prefix: string): number | null => {
+  if (!id.startsWith(prefix)) return null;
+  const n = Number(id.slice(prefix.length));
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * Contraparte de un pago de TDC antiguo sin `transferPairId` (ids `t-exp-X` ↔ `t-inc-X` o `t-inc-X+1`).
+ * Solo se acepta si ambos son `cat-debt` y tienen el mismo monto.
+ */
+function legacyPartnerIds(tx: Transaction, txs: Transaction[]): string[] {
+  const exp = legacyStamp(tx.id, 't-exp-');
+  const inc = legacyStamp(tx.id, 't-inc-');
+  const candidates = exp !== null
+    ? [`t-inc-${exp}`, `t-inc-${exp + 1}`]
+    : inc !== null
+      ? [`t-exp-${inc}`, `t-exp-${inc - 1}`]
+      : [];
+  for (const id of candidates) {
+    const other = txs.find(t => t.id === id);
+    if (other && !other.transferPairId && other.amount === tx.amount
+      && other.categoryId === 'cat-debt' && tx.categoryId === 'cat-debt') {
+      return [other.id];
+    }
+  }
+  return [];
+}
 
 export type Action =
   | { type: 'ADD_TX'; tx: Transaction }
+  /** Alta atómica de varios movimientos (p. ej. ambos lados de un pago de TDC). */
+  | { type: 'ADD_TXS'; txs: Transaction[] }
   | { type: 'UPDATE_TX'; tx: Transaction }
   | { type: 'DELETE_TX'; id: string }
   | { type: 'ADD_ACC'; acc: Account }
@@ -32,7 +77,7 @@ export type Action =
   | { type: 'MARK_ALL_READ' }
   | { type: 'UPDATE_PROFILE'; profile: UserProfile }
   | { type: 'SET_CARD_ORDER'; order: string[] }
-  | { type: 'ADD_NOTIFICATIONS'; notifications: AppNotification[] }
+  | { type: 'ADD_NOTIFICATIONS'; notifications: AppNotification[]; dedupeKeys?: string[] }
   | { type: 'IMPORT_STATE'; state: AppState }
   | { type: 'TOGGLE_PUSH_NOTIFICATIONS' }
   | { type: 'UPDATE_NOTIFICATION_SETTINGS'; daysBefore: number; hour: number; minute: number; hour2: number; minute2: number; frequency: 'once' | 'twice' | string }
@@ -69,46 +114,54 @@ export function initialState(dark = false): AppState {
     notificationMinute2: 0,
     notificationFrequency: 'twice',
     customBrands: [],
+    alertLog: {},
   };
 }
 
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
-    case 'ADD_TX': {
-      if (state.transactions.some(t => t.id === action.tx.id)) {
-        return state;
-      }
-      let newGoals = state.goals;
-      if ((action.tx.type === 'TRANSFER' || action.tx.type === 'INCOME') && action.tx.destinationGoalId) {
-        newGoals = state.goals.map(g =>
-          g.id === action.tx.destinationGoalId
-            ? { ...g, current: g.current + action.tx.amount }
-            : g
-        );
-      }
-      return { ...state, transactions: [action.tx, ...state.transactions], goals: newGoals };
-    }
+    case 'ADD_TX':
+      return addTransaction(state, action.tx);
+    case 'ADD_TXS':
+      return action.txs.reduce(addTransaction, state);
     case 'UPDATE_TX': {
       const oldTx = state.transactions.find(t => t.id === action.tx.id);
-      let newGoals = state.goals;
-      if (oldTx && (oldTx.type === 'TRANSFER' || oldTx.type === 'INCOME') && oldTx.destinationGoalId) {
-        newGoals = newGoals.map(g =>
-          g.id === oldTx.destinationGoalId
-            ? { ...g, current: Math.max(0, g.current - oldTx.amount) }
-            : g
-        );
-      }
-      if ((action.tx.type === 'TRANSFER' || action.tx.type === 'INCOME') && action.tx.destinationGoalId) {
-        newGoals = newGoals.map(g =>
-          g.id === action.tx.destinationGoalId
-            ? { ...g, current: g.current + action.tx.amount }
-            : g
-        );
-      }
+      if (!oldTx) return state;
+
+      // En pares (pago de TDC) las cuentas, el tipo y el vínculo no se pueden cambiar desde una edición simple.
+      const pairId = oldTx.transferPairId;
+      const next: Transaction = pairId
+        ? {
+            ...action.tx,
+            type: oldTx.type,
+            accountId: oldTx.accountId,
+            destinationAccountId: oldTx.destinationAccountId ?? null,
+            transferPairId: pairId,
+          }
+        : action.tx;
+
+      // Efecto simétrico sobre metas: revertir el anterior y aplicar el nuevo.
+      const goals = applyGoalEffect(applyGoalEffect(state.goals, oldTx, -1), next, 1);
+
+      // Sincronizar el otro lado del par: monto, desfase de fecha y nota.
+      const dateDelta = next.date - oldTx.date;
+      const amountChanged = oldTx.amount !== next.amount;
+      const noteChanged = (oldTx.note ?? null) !== (next.note ?? null);
       return {
         ...state,
-        transactions: state.transactions.map(t => t.id === action.tx.id ? action.tx : t),
-        goals: newGoals,
+        transactions: state.transactions.map(t => {
+          if (t.id === next.id) return next;
+          if (pairId && t.transferPairId === pairId && (amountChanged || dateDelta !== 0 || noteChanged)) {
+            return {
+              ...t,
+              amount: next.amount,
+              date: t.date + dateDelta,
+              ...(noteChanged ? { note: next.note } : {}),
+            };
+          }
+          return t;
+        }),
+        goals,
       };
     }
     case 'DELETE_TX': {
@@ -123,26 +176,14 @@ export function reducer(state: AppState, action: Action): AppState {
           }
         }
       } else {
-        // Fallback for legacy paired txs created with t-exp- / t-inc- timestamp matching
-        if (oldTx.id.startsWith('t-exp-')) {
-          const matchingIncId = oldTx.id.replace('t-exp-', 't-inc-');
-          if (state.transactions.some(t => t.id === matchingIncId)) idsToDelete.add(matchingIncId);
-        } else if (oldTx.id.startsWith('t-inc-')) {
-          const matchingExpId = oldTx.id.replace('t-inc-', 't-exp-');
-          if (state.transactions.some(t => t.id === matchingExpId)) idsToDelete.add(matchingExpId);
-        }
+        // Fallback para pares antiguos sin transferPairId (t-exp-X ↔ t-inc-X | t-inc-X+1).
+        for (const id of legacyPartnerIds(oldTx, state.transactions)) idsToDelete.add(id);
       }
 
+      // Revertir abonos y retiros de metas de todos los movimientos eliminados.
       let newGoals = state.goals;
-      for (const tId of idsToDelete) {
-        const targetTx = state.transactions.find(t => t.id === tId);
-        if (targetTx && (targetTx.type === 'TRANSFER' || targetTx.type === 'INCOME') && targetTx.destinationGoalId) {
-          newGoals = newGoals.map(g =>
-            g.id === targetTx.destinationGoalId
-              ? { ...g, current: Math.max(0, g.current - targetTx.amount) }
-              : g
-          );
-        }
+      for (const t of state.transactions) {
+        if (idsToDelete.has(t.id)) newGoals = applyGoalEffect(newGoals, t, -1);
       }
 
       // Revert early settlement if deleted transaction was the trigger
@@ -184,19 +225,33 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, accounts: [...state.accounts, action.acc] };
     case 'UPDATE_ACC':
       return { ...state, accounts: state.accounts.map(a => a.id === action.acc.id ? action.acc : a) };
-    case 'DELETE_ACC':
+    case 'DELETE_ACC': {
+      // Borrado seguro: no altera saldos de cuentas supervivientes (ver accountDeletion.ts).
+      const plan = planAccountDeletion(state, action.id);
       return {
         ...state,
         accounts: state.accounts.filter(a => a.id !== action.id),
-        transactions: state.transactions.filter(t => t.accountId !== action.id && t.destinationAccountId !== action.id),
-        recurring: state.recurring.filter(r => r.accountId !== action.id),
+        transactions: plan.transactions,
+        recurring: plan.recurring,
+        goals: plan.goals,
       };
+    }
     case 'ADD_RECURRING':
       return { ...state, recurring: [...state.recurring, action.rule] };
     case 'UPDATE_RECURRING':
       return { ...state, recurring: state.recurring.map(r => r.id === action.rule.id ? action.rule : r) };
-    case 'DELETE_RECURRING':
-      return { ...state, recurring: state.recurring.filter(r => r.id !== action.id) };
+    case 'DELETE_RECURRING': {
+      const rule = state.recurring.find(r => r.id === action.id);
+      const ccId = rule?.autoCreditCardId;
+      return {
+        ...state,
+        recurring: state.recurring.filter(r => r.id !== action.id),
+        // Borrar la regla automática de una TDC apaga su recordatorio para que no se recree.
+        accounts: ccId
+          ? state.accounts.map(a => (a.id === ccId ? { ...a, autoPayReminder: false } : a))
+          : state.accounts,
+      };
+    }
     case 'TOGGLE_RECURRING_ACTIVE':
       return { ...state, recurring: state.recurring.map(r => r.id === action.id ? { ...r, active: !r.active } : r) };
     case 'ADD_GOAL':
@@ -265,15 +320,27 @@ export function reducer(state: AppState, action: Action): AppState {
       const filtered = action.notifications.filter(
         newN => !state.notifications.some(existingN => existingN.id === newN.id)
       );
-      if (filtered.length === 0) return state;
+      const keys = [...(action.dedupeKeys ?? []), ...filtered.map(n => n.id)];
+      const newKeys = keys.filter(k => !state.alertLog?.[k]);
+      if (filtered.length === 0 && newKeys.length === 0) return state;
       return {
         ...state,
-        notifications: [...filtered, ...state.notifications],
+        notifications: filtered.length > 0
+          ? capNotifications([...filtered, ...state.notifications])
+          : state.notifications,
+        alertLog: newKeys.length > 0 ? mergeAlertLog(state.alertLog, newKeys) : state.alertLog,
       };
     }
     case 'IMPORT_STATE': {
+      const importedAccounts = Array.isArray(action.state.accounts) ? action.state.accounts : [];
+      const importedTxs = Array.isArray(action.state.transactions) ? action.state.transactions : [];
       return {
         ...action.state,
+        accounts: importedAccounts,
+        transactions: migrateLegacyGoalWithdrawals(
+          Array.isArray(action.state.goals) ? action.state.goals : [],
+          migrateLegacyDebtPairs(importedAccounts, importedTxs),
+        ),
         recurring: action.state.recurring ?? [],
         customCategories: action.state.customCategories ?? [],
         currency: action.state.currency ?? 'MXN',
@@ -291,6 +358,8 @@ export function reducer(state: AppState, action: Action): AppState {
         notificationMinute2: action.state.notificationMinute2 ?? 0,
         notificationFrequency: action.state.notificationFrequency ?? 'twice',
         customBrands: action.state.customBrands ?? [],
+        notifications: capNotifications(Array.isArray(action.state.notifications) ? action.state.notifications : []),
+        alertLog: action.state.alertLog ?? {},
       };
     }
     case 'TOGGLE_PUSH_NOTIFICATIONS':

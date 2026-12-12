@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { Alert, Pressable, ScrollView, Text, TextInput, View, Dimensions } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
@@ -11,7 +11,8 @@ import { colorFor, softFor } from '../theme/theme';
 import { SavingsGoal } from '../data/types';
 import { computeAccountBalance } from '../data/selectors';
 import { catById } from '../data/catalog';
-import { getPeriodBounds, spentInPeriod } from '../utils/budget';
+import { computeBudgetProgress, getPeriodBounds, spentInPeriod } from '../utils/budget';
+import { createId } from '../utils/id';
 
 import { Card } from '../components/Card';
 import { EmptyState } from '../components/EmptyState';
@@ -30,6 +31,13 @@ export function GoalsScreen() {
   const { back, navigate } = useNavigation();
 
   const [selectedGoal, setSelectedGoal] = useState<SavingsGoal | null>(null);
+  // `goal.current` lo mantiene el reducer: la meta seleccionada se refresca desde el estado.
+  useEffect(() => {
+    if (!selectedGoal) return;
+    const live = state.goals.find(g => g.id === selectedGoal.id);
+    if (live && live !== selectedGoal) setSelectedGoal(live);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.goals]);
   const [amountInput, setAmountInput] = useState('');
   const [actionType, setActionType] = useState<'view' | 'deposit' | 'withdraw'>('view');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -79,15 +87,15 @@ export function GoalsScreen() {
         b.customWeekStartDay
       );
 
-      const spent = spentInPeriod(state.transactions, b.categoryId, currentStart, currentEnd);
-      const pct = b.limit > 0 ? (spent / b.limit) * 100 : 0;
+      const spent = spentInPeriod(state.transactions, b.categoryId, currentStart, currentEnd, state.accounts);
+      const { pct, effectiveLimit } = computeBudgetProgress(b, spent);
       
       return {
         id: b.id,
         name: cat ? cat.name : 'Presupuesto',
         color: cat ? cat.color : 'indigo',
         spent,
-        limit: b.limit,
+        limit: effectiveLimit,
         pct,
       };
     }).sort((a, b) => b.pct - a.pct);
@@ -110,6 +118,11 @@ export function GoalsScreen() {
     }
 
     const centsVal = Math.round(num * 100);
+    const goalAccountId = selectedGoal.accountId;
+    if (!goalAccountId) {
+      Alert.alert('Meta sin cuenta', 'La cuenta de esta meta fue eliminada. Edita la meta para asignarle una cuenta antes de abonar o retirar.');
+      return;
+    }
 
     if (isDeposit) {
       const sourceAcc = state.accounts.find(a => a.id === selectedAccountId);
@@ -126,21 +139,19 @@ export function GoalsScreen() {
       }
 
       // Create transfer transaction from selectedAccountId to the goal's backing account
+      // El reducer acredita la meta vía destinationGoalId (efecto simétrico al editar/borrar).
       const tx = {
-        id: 'tx-' + Date.now(),
+        id: createId('tx'),
         type: 'TRANSFER' as const,
         amount: centsVal,
         date: Date.now(),
         accountId: selectedAccountId,
-        destinationAccountId: selectedGoal.accountId,
+        destinationAccountId: goalAccountId,
         destinationGoalId: selectedGoal.id,
         note: `Abono a meta: ${selectedGoal.name}`,
       };
 
       dispatch({ type: 'ADD_TX', tx });
-      
-      const updatedGoal = { ...selectedGoal, current: Math.min(selectedGoal.target, selectedGoal.current + centsVal) };
-      setSelectedGoal(updatedGoal);
     } else {
       // Withdrawal
       if (centsVal > selectedGoal.current) {
@@ -149,21 +160,19 @@ export function GoalsScreen() {
       }
 
       // Create transfer transaction from goal's backing account to selectedAccountId
+      // Retiro trazable: `sourceGoalId` hace que el reducer reste de la meta y lo revierta al borrar.
       const tx = {
-        id: 'tx-' + Date.now(),
+        id: createId('tx'),
         type: 'TRANSFER' as const,
         amount: centsVal,
         date: Date.now(),
-        accountId: selectedGoal.accountId,
+        accountId: goalAccountId,
         destinationAccountId: selectedAccountId,
+        sourceGoalId: selectedGoal.id,
         note: `Retiro de meta: ${selectedGoal.name}`,
       };
 
       dispatch({ type: 'ADD_TX', tx });
-      
-      const updatedGoal = { ...selectedGoal, current: Math.max(0, selectedGoal.current - centsVal) };
-      dispatch({ type: 'UPDATE_GOAL', goal: updatedGoal });
-      setSelectedGoal(updatedGoal);
     }
 
     setAmountInput('');
@@ -190,8 +199,12 @@ export function GoalsScreen() {
         {
           text: 'Registrar Gasto y Completar',
           onPress: () => {
+            if (!g.accountId) {
+              Alert.alert('Meta sin cuenta', 'Asigna una cuenta a la meta antes de registrar la compra.');
+              return;
+            }
             const expenseTx = {
-              id: 'tx-' + Date.now(),
+              id: createId('tx'),
               type: 'EXPENSE' as const,
               amount: g.current,
               date: Date.now(),

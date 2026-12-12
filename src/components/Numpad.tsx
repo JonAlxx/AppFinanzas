@@ -1,19 +1,12 @@
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
+import * as Haptics from 'expo-haptics';
 import { Icon } from '../icons/Icon';
 
-let Haptics: any = null;
-try {
-  Haptics = require('expo-haptics');
-} catch (e) {
-  // Fail-safe if expo-haptics is not installed
-}
-
 function triggerLightFeedback() {
-  if (Haptics && Haptics.impactAsync && Haptics.ImpactFeedbackStyle) {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-  }
+  // impactAsync rechaza en plataformas sin soporte; se ignora de forma segura.
+  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 }
 
 export type NumpadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | 'back';

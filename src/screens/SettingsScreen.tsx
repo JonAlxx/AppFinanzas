@@ -10,7 +10,7 @@ import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
 import { colorFor, softFor } from '../theme/theme';
-import { triggerImmediateTestNotification } from '../utils/notifications';
+import { TEST_NOTIFICATION_DELAY_S, triggerTestNotification } from '../utils/notifications';
 
 import { Card } from '../components/Card';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -547,17 +547,23 @@ export function SettingsScreen() {
                 return;
               }
               try {
-                await triggerImmediateTestNotification(amountVal, adminNote, adminIsIncome);
+                await triggerTestNotification(Math.round(amountVal * 100), adminNote, adminIsIncome);
                 Alert.alert(
                   'Prueba programada',
-                  'La alerta de prueba se disparará exactamente en 2 segundos. Bloquea tu pantalla o sal al inicio para verla.',
+                  `La alerta de prueba se disparará en ${TEST_NOTIFICATION_DELAY_S} segundos. Bloquea tu pantalla o sal al inicio para verla.`,
                   [{ text: 'Entendido' }]
                 );
               } catch (e: any) {
-                if (e.message === 'expo-notifications_not_installed') {
+                if (e?.message === 'notifications_unsupported') {
                   Alert.alert(
-                    'Librería no instalada',
-                    'La librería "expo-notifications" no está instalada en el proyecto todavía. Debes completar la instalación en el código para poder disparar alertas nativas en tu celular.',
+                    'No disponible',
+                    'Las notificaciones nativas no están disponibles en esta plataforma.',
+                    [{ text: 'Aceptar' }]
+                  );
+                } else if (e?.message === 'notifications_permission_denied') {
+                  Alert.alert(
+                    'Permiso denegado',
+                    'Activa las notificaciones de la app en los ajustes del sistema para recibir alertas.',
                     [{ text: 'Aceptar' }]
                   );
                 } else {

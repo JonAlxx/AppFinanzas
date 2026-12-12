@@ -3,7 +3,7 @@ import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { catById } from '../data/catalog';
 import { fmtDateLong, fmtMXN, fmtTime } from '../data/format';
-import { computeAccountBalance } from '../data/selectors';
+import { computeAccountBalance, getCreditCardSummary } from '../data/selectors';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -53,87 +53,40 @@ export function TransactionDetailScreen({ txId }: TransactionDetailScreenProps) 
 
   // Calculate installment breakdown if applicable
   let installmentData = null;
-  if (isInstallment && totalMonths) {
-    const sd = acc?.statementDay || 1;
-    const txDate = new Date(tx.date);
-
-    let firstCutoff = new Date(txDate.getFullYear(), txDate.getMonth(), sd, 23, 59, 59, 999);
-    if (tx.date > firstCutoff.getTime()) {
-      firstCutoff = new Date(txDate.getFullYear(), txDate.getMonth() + 1, sd, 23, 59, 59, 999);
-    }
-
-    let cutoffsPassed = 0;
-    let curCut = new Date(firstCutoff.getTime());
-    const now = new Date();
-    while (curCut.getTime() <= now.getTime()) {
-      cutoffsPassed++;
-      curCut = new Date(curCut.getFullYear(), curCut.getMonth() + 1, sd, 23, 59, 59, 999);
-    }
-
+  // Plan de cuotas desde la fuente única (creditCard.ts): centavos exactos y avance por cortes reales.
+  const plan = isInstallment && acc?.type === 'CREDIT_CARD'
+    ? getCreditCardSummary(acc, state.transactions).installmentPlans.find(p => p.tx.id === tx.id)
+    : undefined;
+  if (isInstallment && totalMonths && plan) {
     const totalAmount = tx.amount;
-    const monthlyAmount = Math.round(totalAmount / totalMonths);
+    const isSettled = plan.isSettled;
+    // "Pagada" = cuota ya facturada en un corte cerrado.
+    const elapsedMonths = plan.billedCount;
+    const monthlyAmount = plan.installments[plan.installments.length - 1];
 
-    let paymentsCount = 0;
-    if (acc) {
-      for (const t of state.transactions) {
-        if (t.date >= tx.date) {
-          if ((t.type === 'INCOME' && t.accountId === acc.id && t.categoryId === 'cat-debt') ||
-              (t.type === 'TRANSFER' && t.destinationAccountId === acc.id)) {
-            paymentsCount++;
-          }
-        }
-      }
-    }
-
-    const isSettled = tx.isEarlySettled || (paymentsCount >= totalMonths);
-
-    const elapsedMonths = isSettled 
-      ? totalMonths 
-      : Math.min(totalMonths, paymentsCount);
-
-    let baseAmount = tx.mciBaseAmount || totalAmount;
-    let interestAmount = Math.max(0, totalAmount - baseAmount);
+    const baseAmount = tx.mciBaseAmount || totalAmount;
+    const interestAmount = Math.max(0, totalAmount - baseAmount);
     const ratePercent = tx.mciInterestRate || (isMci && baseAmount > 0 && interestAmount > 0 ? Math.round((interestAmount / baseAmount) * 100 * 10) / 10 : 0);
 
-    const paidCents = isSettled ? totalAmount : Math.min(totalAmount, monthlyAmount * elapsedMonths);
-    const remainingCents = isSettled ? 0 : Math.max(0, totalAmount - paidCents);
-    const pct = isSettled ? 100 : Math.min(100, Math.round((elapsedMonths / totalMonths) * 100));
+    const paidCents = plan.billedCents;
+    const remainingCents = isSettled ? 0 : plan.unbilledCents;
+    const pct = plan.pct;
 
     const MONTHS_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-    const sdFixed = Math.min(28, Math.max(1, sd));
+    const end = new Date(plan.lastCutoffMs);
+    const endDateLabel = `${MONTHS_SHORT[end.getMonth()]} ${end.getFullYear()}`;
 
-    let firstCutoffYear = txDate.getFullYear();
-    let firstCutoffMonth = txDate.getMonth();
-
-    const sameMonthCutoff = new Date(firstCutoffYear, firstCutoffMonth, sdFixed, 23, 59, 59, 999);
-    if (tx.date > sameMonthCutoff.getTime()) {
-      firstCutoffMonth += 1;
-      if (firstCutoffMonth > 11) {
-        firstCutoffMonth = 0;
-        firstCutoffYear += 1;
-      }
-    }
-
-    const lastCutoffTotalMonths = firstCutoffMonth + (totalMonths - 1);
-    const lastCutoffYear = firstCutoffYear + Math.floor(lastCutoffTotalMonths / 12);
-    const lastCutoffMonth = lastCutoffTotalMonths % 12;
-    const endDateLabel = `${MONTHS_SHORT[lastCutoffMonth]} ${lastCutoffYear}`;
-
-    // Build month-by-month schedule
+    // Calendario cuota por cuota: la cuota i se factura en (primer corte + i-1 meses).
+    const first = new Date(plan.firstCutoffMs);
     const schedule: { monthIndex: number; label: string; amount: number; isPaid: boolean; isNext: boolean }[] = [];
-    for (let i = 1; i <= totalMonths; i++) {
-      const curTotalMonths = firstCutoffMonth + (i - 1);
-      const curYear = firstCutoffYear + Math.floor(curTotalMonths / 12);
-      const curMonth = curTotalMonths % 12;
-      const monthLabel = `${MONTHS_SHORT[curMonth]} ${curYear}`;
-      
-      const isPaid = i <= elapsedMonths;
+    for (let i = 1; i <= plan.totalMonths; i++) {
+      const cur = new Date(first.getFullYear(), first.getMonth() + (i - 1), 1);
+      const isPaid = isSettled || i <= elapsedMonths;
       const isNext = !isPaid && i === elapsedMonths + 1;
-
       schedule.push({
         monthIndex: i,
-        label: monthLabel,
-        amount: monthlyAmount,
+        label: `${MONTHS_SHORT[cur.getMonth()]} ${cur.getFullYear()}`,
+        amount: plan.installments[i - 1],
         isPaid,
         isNext,
       });

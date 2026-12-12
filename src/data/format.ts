@@ -74,7 +74,7 @@ export const sameDay = (a: number, b: number): boolean => {
 export const dayLabel = (ms: number): string => {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const yest = today - 86400000;
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime(); // inmune a DST
   if (ms >= today) return 'Hoy';
   if (ms >= yest) return 'Ayer';
   return fmtDateLong(ms);

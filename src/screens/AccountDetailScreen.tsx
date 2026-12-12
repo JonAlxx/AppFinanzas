@@ -3,12 +3,15 @@ import { Alert, Pressable, ScrollView, Text, View, Modal, TextInput, Platform } 
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { catById, labelType } from '../data/catalog';
-import { fmtMXN } from '../data/format';
-import { calculateCurrentCycleExpenses, calculateStatementBalance, computeAccountBalance, getCardTypeForAccount } from '../data/selectors';
+import { buildCardPaymentPair, cardPaymentSourceAccounts } from '../data/cardPayments';
+import { fmtDate, fmtMXN } from '../data/format';
+import { computeAccountBalance, getCardTypeForAccount, getCreditCardSummary } from '../data/selectors';
 import { Category, Transaction } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
+import { createId } from '../utils/id';
+import { planAccountDeletion } from '../state/accountDeletion';
 import { colorFor, softFor } from '../theme/theme';
 
 import { BankCard } from '../components/BankCard';
@@ -33,87 +36,19 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
 
   const acc = state.accounts.find(a => a.id === accountId);
 
-  const {
-    paymentsSinceCutoff,
-    remainingStatementBalance,
-    remainingMinimumPayment,
-    hasPaidMinimum,
-    hasPaidTotal
-  } = useMemo(() => {
-    if (!acc || acc.type !== 'CREDIT_CARD') {
-      return {
-        paymentsSinceCutoff: 0,
-        remainingStatementBalance: 0,
-        remainingMinimumPayment: 0,
-        hasPaidMinimum: false,
-        hasPaidTotal: false
-      };
-    }
-
-    const statementDay = acc.statementDay || 1;
-    const now = new Date();
-    let cutYear = now.getFullYear();
-    let cutMonth = now.getMonth();
-    
-    if (now.getDate() < statementDay) {
-      cutMonth -= 1;
-      if (cutMonth < 0) {
-        cutMonth = 11;
-        cutYear -= 1;
-      }
-    }
-    const cutoffDate = new Date(cutYear, cutMonth, statementDay, 0, 0, 0);
-    const cutoffMs = cutoffDate.getTime();
-
-    let totalPayments = 0;
-    for (const tx of state.transactions) {
-      if (tx.date >= cutoffMs) {
-        if (tx.type === 'TRANSFER' && tx.destinationAccountId === acc.id) {
-          totalPayments += tx.amount;
-        } else if (tx.type === 'INCOME' && tx.accountId === acc.id) {
-          totalPayments += tx.amount;
-        }
-      }
-    }
-
-    const currentBalance = computeAccountBalance(acc, state.transactions);
-    const rawDebt = Math.abs(currentBalance);
-
-    const initialStatementBalance = acc.statementBalance !== undefined ? acc.statementBalance : rawDebt;
-    const initialMinimumPayment = acc.statementMinimumPayment !== undefined 
-      ? acc.statementMinimumPayment 
-      : Math.round(initialStatementBalance * 0.05);
-
-    const calculatedStatement = calculateStatementBalance(acc, state.transactions);
-    const remainingStatement = currentBalance >= 0 
-      ? 0 
-      : (acc.statementBalance !== undefined 
-          ? Math.max(0, Math.min(rawDebt, acc.statementBalance - totalPayments)) 
-          : Math.min(rawDebt, calculatedStatement));
-      
-    const remainingMin = Math.max(0, initialMinimumPayment - totalPayments);
-
-    return {
-      paymentsSinceCutoff: totalPayments,
-      remainingStatementBalance: remainingStatement,
-      remainingMinimumPayment: remainingMin,
-      hasPaidMinimum: totalPayments >= initialMinimumPayment && initialMinimumPayment > 0,
-      hasPaidTotal: totalPayments >= initialStatementBalance && initialStatementBalance > 0
-    };
-  }, [acc, state.transactions]);
-
-  const postCutoffExpenses = useMemo(() => {
-    if (!acc || acc.type !== 'CREDIT_CARD') return 0;
-    return calculateCurrentCycleExpenses(acc, state.transactions);
-  }, [acc, state.transactions]);
+  // Fuente única de verdad para TDC/MSI (src/data/creditCard.ts).
+  const cardSummary = useMemo(
+    () => (acc && acc.type === 'CREDIT_CARD' ? getCreditCardSummary(acc, state.transactions) : null),
+    [acc, state.transactions],
+  );
+  const remainingStatementBalance = cardSummary?.payToAvoidInterest ?? 0;
+  const postCutoffExpenses = cardSummary?.currentCycleCharges ?? 0;
 
   const installmentsData = useMemo(() => {
-    if (!acc || acc.type !== 'CREDIT_CARD') {
+    if (!cardSummary) {
       return { items: [], totalMonthlyCents: 0, totalRemainingCents: 0 };
     }
-
     const MONTHS_SHORT_NAME = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-    const now = new Date();
     const items: {
       tx: Transaction;
       category: Category | undefined;
@@ -130,118 +65,30 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
     let totalMonthlyCents = 0;
     let totalRemainingCents = 0;
 
-    for (const tx of state.transactions) {
-      if (tx.accountId !== acc.id || tx.type !== 'EXPENSE') continue;
-      const totalMonths = tx.msiMonths || tx.mciMonths;
-      if (!totalMonths || totalMonths <= 0) continue;
-
-      const sd = acc.statementDay || 1;
-      const txDate = new Date(tx.date);
-
-      let firstCutoff = new Date(txDate.getFullYear(), txDate.getMonth(), sd, 23, 59, 59, 999);
-      if (tx.date > firstCutoff.getTime()) {
-        firstCutoff = new Date(txDate.getFullYear(), txDate.getMonth() + 1, sd, 23, 59, 59, 999);
-      }
-
-      let cutoffsPassed = 0;
-      let curCut = new Date(firstCutoff.getTime());
-      while (curCut.getTime() <= now.getTime()) {
-        cutoffsPassed++;
-        curCut = new Date(curCut.getFullYear(), curCut.getMonth() + 1, sd, 23, 59, 59, 999);
-      }
-
-      const totalAmountCents = tx.amount;
-      const monthlyCents = Math.round(totalAmountCents / totalMonths);
-
-      // Count card payment transactions registered on or after tx.date
-      let paymentsCount = 0;
-      for (const t of state.transactions) {
-        if (t.date >= tx.date) {
-          if ((t.type === 'INCOME' && t.accountId === acc.id && t.categoryId === 'cat-debt') ||
-              (t.type === 'TRANSFER' && t.destinationAccountId === acc.id)) {
-            paymentsCount++;
-          }
-        }
-      }
-
-      const isSettled = tx.isEarlySettled || (paymentsCount >= totalMonths);
-
-      const elapsedMonths = isSettled 
-        ? totalMonths 
-        : Math.min(totalMonths, paymentsCount);
-
-      const isMci = !!tx.mciMonths;
-      const paidCents = isSettled ? totalAmountCents : Math.min(totalAmountCents, Math.round(monthlyCents * elapsedMonths));
-      const remainingCents = isSettled ? 0 : Math.max(0, totalAmountCents - paidCents);
-
-      const sdFixed = Math.min(28, Math.max(1, sd));
-      let firstCutoffYear = txDate.getFullYear();
-      let firstCutoffMonth = txDate.getMonth();
-
-      const sameMonthCutoff = new Date(firstCutoffYear, firstCutoffMonth, sdFixed, 23, 59, 59, 999);
-      if (tx.date > sameMonthCutoff.getTime()) {
-        firstCutoffMonth += 1;
-        if (firstCutoffMonth > 11) {
-          firstCutoffMonth = 0;
-          firstCutoffYear += 1;
-        }
-      }
-
-      const lastCutoffTotalMonths = firstCutoffMonth + (totalMonths - 1);
-      const lastCutoffYear = firstCutoffYear + Math.floor(lastCutoffTotalMonths / 12);
-      const lastCutoffMonth = lastCutoffTotalMonths % 12;
-      const endDateLabel = `${MONTHS_SHORT_NAME[lastCutoffMonth]} ${lastCutoffYear}`;
-
-      const category = catById(tx.categoryId, state.customCategories);
-      const pct = isSettled ? 100 : Math.min(100, Math.round((elapsedMonths / totalMonths) * 100));
-
+    for (const plan of cardSummary.installmentPlans) {
+      const end = new Date(plan.lastCutoffMs);
+      // "Restante" = capital aún no facturado (las cuotas ya facturadas viven en el saldo al corte).
+      const remainingCents = plan.isSettled ? 0 : plan.unbilledCents;
+      // Cuota a mostrar: la próxima por facturar o, si ya terminó, la cuota base.
+      const monthlyCents = plan.nextInstallmentCents || plan.installments[plan.installments.length - 1];
       items.push({
-        tx,
-        category,
-        totalMonths,
-        elapsedMonths,
+        tx: plan.tx,
+        category: catById(plan.tx.categoryId, state.customCategories),
+        totalMonths: plan.totalMonths,
+        elapsedMonths: plan.billedCount,
         monthlyCents,
-        paidCents,
+        paidCents: plan.billedCents,
         remainingCents,
-        pct,
-        isMci,
-        endDateLabel,
+        pct: plan.pct,
+        isMci: plan.isMci,
+        endDateLabel: `${MONTHS_SHORT_NAME[end.getMonth()]} ${end.getFullYear()}`,
       });
-
-      if (remainingCents > 0 || elapsedMonths < totalMonths) {
-        totalMonthlyCents += monthlyCents;
-        totalRemainingCents += remainingCents;
-      }
+      totalMonthlyCents += plan.nextInstallmentCents;
+      totalRemainingCents += remainingCents;
     }
 
-    return {
-      items,
-      totalMonthlyCents,
-      totalRemainingCents,
-    };
-  }, [acc, state.transactions, state.customCategories]);
-
-  const activeInstallmentsDueInCycle = useMemo(() => {
-    if (!acc || acc.type !== 'CREDIT_CARD') return 0;
-    let sum = 0;
-    for (const item of installmentsData.items) {
-      if (item.remainingCents > 0 && item.elapsedMonths < item.totalMonths) {
-        let paymentsAfterPurchase = 0;
-        for (const t of state.transactions) {
-          if (t.date >= item.tx.date) {
-            if ((t.type === 'INCOME' && t.accountId === acc.id && t.categoryId === 'cat-debt') ||
-                (t.type === 'TRANSFER' && t.destinationAccountId === acc.id)) {
-              paymentsAfterPurchase++;
-            }
-          }
-        }
-        if (paymentsAfterPurchase === 0) {
-          sum += item.monthlyCents;
-        }
-      }
-    }
-    return sum;
-  }, [acc, installmentsData, state.transactions]);
+    return { items, totalMonthlyCents, totalRemainingCents };
+  }, [cardSummary, state.customCategories]);
 
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentType, setPaymentType] = useState<'period' | 'total' | 'custom'>('period');
@@ -262,9 +109,24 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
 
   function confirmDelete() {
     if (!acc) return;
+    // Mismo plan que ejecuta el reducer: el resumen coincide exactamente con lo que pasará.
+    const { summary } = planAccountDeletion(state, acc.id);
+    const lines = [
+      `• ${summary.deletedTransactions} movimiento(s) de esta cuenta se eliminarán.`,
+      summary.convertedTransfers > 0
+        ? `• ${summary.convertedTransfers} transferencia(s) con otras cuentas se conservarán en esas cuentas como ingreso/gasto (sus saldos no cambian).`
+        : null,
+      summary.detachedPairs > 0
+        ? `• ${summary.detachedPairs} pago(s) vinculado(s) se conservarán en la otra cuenta, desvinculados.`
+        : null,
+      summary.deletedRecurring > 0 ? `• ${summary.deletedRecurring} recurrente(s) se eliminarán.` : null,
+      summary.unlinkedGoals > 0
+        ? `• ${summary.unlinkedGoals} meta(s) quedarán sin cuenta; tendrás que asignarles una.`
+        : null,
+    ].filter(Boolean).join('\n');
     Alert.alert(
       'Eliminar cuenta',
-      `¿Seguro que quieres eliminar "${acc.name}"? Esta acción también borra sus movimientos y recurrentes asociados, y no se puede deshacer.`,
+      `¿Seguro que quieres eliminar "${acc.name}"?\n\n${lines}\n\nEsta acción no se puede deshacer.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -407,7 +269,7 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
             {balance < 0 && (
               <Pressable
                 onPress={() => {
-                  const firstLiquidAcc = state.accounts.find(a => a.type !== 'CREDIT_CARD');
+                  const firstLiquidAcc = cardPaymentSourceAccounts(state.accounts, acc.id)[0];
                   setFromAccountId(firstLiquidAcc?.id || '');
                   setPaymentType(remainingStatementBalance > 0 ? 'total' : 'custom');
                   setCustomPaymentAmount('');
@@ -582,7 +444,7 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                             <Pressable
                               onPress={() => {
                                 if (balance < 0) {
-                                  const firstLiquidAcc = state.accounts.find(a => a.type !== 'CREDIT_CARD');
+                                  const firstLiquidAcc = cardPaymentSourceAccounts(state.accounts, acc.id)[0];
                                   setFromAccountId(firstLiquidAcc?.id || '');
                                   setPaymentType(remainingStatementBalance > 0 ? 'total' : 'custom');
                                   setCustomPaymentAmount('');
@@ -669,24 +531,49 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
 
                           <View style={{ height: 1, backgroundColor: t.border, marginVertical: 2 }} />
 
+                          {/* Saldo al corte exigible vs. deuda total (fuente: getCreditCardSummary) */}
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                             <View style={{ flex: 1 }}>
                               <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: t.textMuted, letterSpacing: 0.2 }}>
-                                TOTAL PAGO DEL PERIODO (CORTE A CORTE)
+                                PAGO PARA NO GENERAR INTERESES (SALDO AL CORTE)
                               </Text>
-                              {(() => {
-                                const debtAmount = balance < 0 ? Math.abs(balance) : 0;
-                                const singleExpensesInCycle = postCutoffExpenses;
-                                const grossPeriodAmountCents = singleExpensesInCycle + activeInstallmentsDueInCycle;
-                                const remainingPeriod = balance >= 0 ? 0 : Math.min(debtAmount, grossPeriodAmountCents);
-                                return (
-                                  <Text style={{ fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 15, color: remainingPeriod > 0 ? t.rose : t.green, marginTop: 3, fontVariant: ['tabular-nums'] }}>
-                                    {remainingPeriod === 0 ? '✅ ¡Periodo al corriente! ($0.00)' : fmtMXN(remainingPeriod)}
-                                  </Text>
-                                );
-                              })()}
+                              <Text style={{ fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 15, color: remainingStatementBalance > 0 ? t.rose : t.green, marginTop: 3, fontVariant: ['tabular-nums'] }}>
+                                {isHidden ? '••••' : (remainingStatementBalance === 0 ? '✅ ¡Corte al corriente! ($0.00)' : fmtMXN(remainingStatementBalance))}
+                              </Text>
+                              {cardSummary ? (
+                                <Text style={{ fontFamily: 'PlusJakartaSans_500Medium', fontSize: 10, color: t.textMuted, marginTop: 2 }}>
+                                  Corte {fmtDate(cardSummary.lastCutoffMs)}
+                                  {cardSummary.paymentDueMs ? ` · Límite ${fmtDate(cardSummary.paymentDueMs)}` : ''}
+                                  {cardSummary.statementSource === 'manual' ? ' · Ajuste manual' : ''}
+                                  {!cardSummary.hasStatementDay ? ' · Sin día de corte (estimado)' : ''}
+                                </Text>
+                              ) : null}
                             </View>
                           </View>
+
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: t.textMuted, letterSpacing: 0.2 }}>
+                                DEUDA TOTAL (INCLUYE MESES POR FACTURAR)
+                              </Text>
+                              <Text style={{ fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 15, color: t.text, marginTop: 3, fontVariant: ['tabular-nums'] }}>
+                                {isHidden ? '••••' : fmtMXN(cardSummary?.totalDebt ?? 0)}
+                              </Text>
+                            </View>
+                          </View>
+
+                          {cardSummary && cardSummary.projectedNextStatement > 0 ? (
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: t.textMuted, letterSpacing: 0.2 }}>
+                                  PROYECCIÓN AL PRÓXIMO CORTE ({fmtDate(cardSummary.nextCutoffMs)})
+                                </Text>
+                                <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: t.indigo, marginTop: 3, fontVariant: ['tabular-nums'] }}>
+                                  {isHidden ? '••••' : fmtMXN(cardSummary.projectedNextStatement)}
+                                </Text>
+                              </View>
+                            </View>
+                          ) : null}
                         </View>
                       </>
                     )}
@@ -1131,11 +1018,9 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
 
             {/* Option 1: Pago del Periodo (Corte a corte) */}
             {(() => {
-              const debtAmount = balance < 0 ? Math.abs(balance) : 0;
-              const singleExpensesInCycle = postCutoffExpenses;
-              const grossPeriodAmountCents = singleExpensesInCycle + activeInstallmentsDueInCycle;
-              const periodAmountCents = balance >= 0 ? 0 : Math.min(debtAmount, grossPeriodAmountCents);
-              const totalDebtCents = Math.abs(balance);
+              // Pago para no generar intereses (saldo al corte pendiente) y deuda total.
+              const periodAmountCents = cardSummary?.payToAvoidInterest ?? 0;
+              const totalDebtCents = cardSummary?.totalDebt ?? 0;
               return (
                 <>
                   <Pressable
@@ -1157,10 +1042,10 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: t.text }}>
-                        Pago del Periodo (Corte a corte)
+                        Pago para no generar intereses
                       </Text>
                       <Text style={{ fontFamily: 'PlusJakartaSans_500Medium', fontSize: 10.5, color: t.textMuted, marginTop: 1 }}>
-                        Gastos del ciclo actual + parcialidades del mes a meses
+                        Saldo al último corte (contado + cuotas a meses facturadas) menos abonos posteriores
                       </Text>
                       <Text style={{ fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 15, color: periodAmountCents === 0 ? t.green : t.indigo, marginTop: 3, fontVariant: ['tabular-nums'] }}>
                         {periodAmountCents === 0 ? '✅ ¡Periodo al corriente! ($0.00)' : fmtMXN(periodAmountCents)}
@@ -1299,7 +1184,7 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                     style={{ marginHorizontal: -22, marginBottom: 20 }}
                     contentContainerStyle={{ paddingHorizontal: 22, gap: 8, paddingVertical: 4 }}
                   >
-                    {state.accounts.filter(a => a.type !== 'CREDIT_CARD').map(a => {
+                    {cardPaymentSourceAccounts(state.accounts, acc.id).map(a => {
                       const bal = computeAccountBalance(a, state.transactions);
                       const selected = fromAccountId === a.id;
                       return (
@@ -1369,36 +1254,17 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                         onPress={() => {
                           if (isDisabled) return;
 
-                          const timeNow = Date.now();
-                          const pairId = 'pair-' + timeNow;
-
-                          const expenseTx = {
-                            id: 't-exp-' + timeNow,
-                            type: 'EXPENSE' as const,
+                          // Par contable del pago: EXPENSE (origen) + INCOME (TDC) con transferPairId.
+                          const [expenseTx, incomeTx] = buildCardPaymentPair({
+                            sourceAccountId: fromAccountId,
+                            card: acc,
                             amount: paidValCents,
-                            date: timeNow,
-                            accountId: fromAccountId,
-                            categoryId: 'cat-debt',
-                            note: paymentType === 'total' ? `Pago de tarjeta (Total): ${acc.name}` : `Pago de tarjeta (Periodo): ${acc.name}`,
-                            destinationAccountId: null,
-                            destinationGoalId: null,
-                            transferPairId: pairId,
-                          };
-                          dispatch({ type: 'ADD_TX', tx: expenseTx });
-
-                          const incomeTx = {
-                            id: 't-inc-' + (timeNow + 1),
-                            type: 'INCOME' as const,
-                            amount: paidValCents,
-                            date: timeNow + 1,
-                            accountId: acc.id,
-                            categoryId: 'cat-debt',
-                            note: `Abono por pago recibido`,
-                            destinationAccountId: null,
-                            destinationGoalId: null,
-                            transferPairId: pairId,
-                          };
-                          dispatch({ type: 'ADD_TX', tx: incomeTx });
+                            date: Date.now(),
+                            note: paymentType === 'total'
+                              ? `Pago de tarjeta (Total): ${acc.name}`
+                              : `Pago de tarjeta (Periodo): ${acc.name}`,
+                          });
+                          dispatch({ type: 'ADD_TXS', txs: [expenseTx, incomeTx] });
 
                           // If paying Total Debt, mark all active installment purchases on this card as early settled!
                           if (paymentType === 'total') {
@@ -1564,6 +1430,8 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                     const updatedAcc = {
                       ...acc,
                       statementBalance: amtVal > 0 ? Math.round(amtVal * 100) : undefined,
+                      // Marca de captura: el ajuste manual solo aplica al ciclo vigente.
+                      statementBalanceSetAt: amtVal > 0 ? Date.now() : undefined,
                       statementMinimumPayment: minVal > 0 ? Math.round(minVal * 100) : undefined,
                       interestRate: rateVal > 0 ? rateVal : undefined,
                     };
@@ -1655,7 +1523,7 @@ export function AccountDetailScreen({ accountId }: AccountDetailScreenProps) {
                     // An interest charge on a credit card behaves as an EXPENSE (Gasto) on the card account,
                     // which increases the debt (balance goes further negative) and reduces available credit.
                     const interestTx = {
-                      id: 't-int-charge-' + Date.now(),
+                      id: createId('t-int-charge'),
                       type: 'EXPENSE' as const,
                       amount: Math.round(amtVal * 100),
                       date: Date.now(),

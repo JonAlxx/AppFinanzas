@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 
 import { fmtMXN, fmtShort } from '../data/format';
 import { monthlySeries, CategorySpend } from '../data/selectors';
+import { countsAsExpense, countsAsIncome, getCashflowContext, isDebtPaymentTransaction } from '../data/cashflow';
 import { catById } from '../data/catalog';
 import { Category } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
@@ -138,6 +139,12 @@ export function ReportsScreen() {
     return `${sDay} ${sMonth} - ${eDay} ${eMonth} 📅`;
   };
 
+  // Criterio único: pagos de TDC y transferencias internas no cuentan como ingreso/gasto.
+  const cashflow = useMemo(
+    () => getCashflowContext(state.accounts, state.transactions),
+    [state.accounts, state.transactions],
+  );
+
   // Dynamic chart points based on selected range and granularity
   const chartPoints = useMemo(() => {
     let diffDays = range;
@@ -166,8 +173,8 @@ export function ReportsScreen() {
         let inc = 0, exp = 0;
         for (const t of state.transactions) {
           if (t.date >= dayStart && t.date <= dayEnd) {
-            if (t.type === 'INCOME' && t.categoryId !== 'cat-debt') inc += t.amount;
-            if (t.type === 'EXPENSE') exp += t.amount;
+            if (countsAsIncome(t, cashflow)) inc += t.amount;
+            else if (countsAsExpense(t, cashflow)) exp += t.amount;
           }
         }
         points.push({
@@ -195,8 +202,8 @@ export function ReportsScreen() {
         let inc = 0, exp = 0;
         for (const t of state.transactions) {
           if (t.date >= weekStart && t.date <= weekEnd) {
-            if (t.type === 'INCOME' && t.categoryId !== 'cat-debt') inc += t.amount;
-            if (t.type === 'EXPENSE') exp += t.amount;
+            if (countsAsIncome(t, cashflow)) inc += t.amount;
+            else if (countsAsExpense(t, cashflow)) exp += t.amount;
           }
         }
         
@@ -231,8 +238,8 @@ export function ReportsScreen() {
         let inc = 0, exp = 0;
         for (const t of state.transactions) {
           if (t.date >= mStart && t.date <= mEnd) {
-            if (t.type === 'INCOME' && t.categoryId !== 'cat-debt') inc += t.amount;
-            if (t.type === 'EXPENSE') exp += t.amount;
+            if (countsAsIncome(t, cashflow)) inc += t.amount;
+            else if (countsAsExpense(t, cashflow)) exp += t.amount;
           }
         }
 
@@ -248,7 +255,7 @@ export function ReportsScreen() {
     }
 
     return points;
-  }, [state.transactions, range, rangeType, customStart, customEnd]);
+  }, [state.transactions, range, rangeType, customStart, customEnd, cashflow]);
 
   // Filter transactions based on selected range (and sub-filter on clicked bar)
   const filteredTxs = useMemo(() => {
@@ -283,7 +290,7 @@ export function ReportsScreen() {
   const cats = useMemo(() => {
     const map: Record<string, number> = {};
     for (const t of filteredTxs) {
-      if (t.type !== 'EXPENSE') continue;
+      if (!countsAsExpense(t, cashflow)) continue;
       if (!t.categoryId) continue;
       map[t.categoryId] = (map[t.categoryId] || 0) + t.amount;
     }
@@ -291,13 +298,13 @@ export function ReportsScreen() {
       .map(([id, amt]) => ({ id, amount: amt, category: catById(id, state.customCategories) }))
       .filter(c => c.category?.type === 'EXPENSE')
       .sort((a, b) => b.amount - a.amount);
-  }, [filteredTxs, state.customCategories]);
+  }, [filteredTxs, state.customCategories, cashflow]);
 
   // Incomes by category
   const incomeCats = useMemo(() => {
     const map: Record<string, number> = {};
     for (const t of filteredTxs) {
-      if (t.type !== 'INCOME') continue;
+      if (!countsAsIncome(t, cashflow)) continue;
       if (!t.categoryId) continue;
       map[t.categoryId] = (map[t.categoryId] || 0) + t.amount;
     }
@@ -305,13 +312,17 @@ export function ReportsScreen() {
       .map(([id, amt]) => ({ id, amount: amt, category: catById(id, state.customCategories) }))
       .filter(c => c.category?.type === 'INCOME')
       .sort((a, b) => b.amount - a.amount);
-  }, [filteredTxs, state.customCategories]);
+  }, [filteredTxs, state.customCategories, cashflow]);
 
   // Filtered transactions of selected category
   const categoryTxs = useMemo(() => {
     if (!selectedCategory) return [];
-    return filteredTxs.filter(t => t.categoryId === selectedCategory.id && t.type === selectedCategory.category?.type);
-  }, [filteredTxs, selectedCategory]);
+    return filteredTxs.filter(t =>
+      t.categoryId === selectedCategory.id
+      && t.type === selectedCategory.category?.type
+      && !isDebtPaymentTransaction(t, cashflow)
+    );
+  }, [filteredTxs, selectedCategory, cashflow]);
 
   const totalExp = cats.reduce((s, c) => s + c.amount, 0);
   const totalInc = incomeCats.reduce((s, c) => s + c.amount, 0);
@@ -362,7 +373,7 @@ export function ReportsScreen() {
     // Estimar gasto promedio diario del mes actual
     const startOfMonthTs = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
     const monthTxs = state.transactions.filter(t => t.date >= startOfMonthTs && t.date <= Date.now());
-    const monthExpenses = monthTxs.filter(t => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
+    const monthExpenses = monthTxs.filter(t => countsAsExpense(t, cashflow)).reduce((s, t) => s + t.amount, 0);
     const daysPassed = Math.max(1, now.getDate());
     const dailySpendRate = monthExpenses / daysPassed;
 
@@ -378,7 +389,7 @@ export function ReportsScreen() {
     
     for (const b of state.budgets) {
       const spent = state.transactions
-        .filter(t => t.type === 'EXPENSE' && t.categoryId === b.categoryId && t.date >= startOfMonthTs)
+        .filter(t => countsAsExpense(t, cashflow) && t.categoryId === b.categoryId && t.date >= startOfMonthTs)
         .reduce((sum, t) => sum + t.amount, 0);
       totalSpentInBudgets += spent;
     }
@@ -416,7 +427,7 @@ export function ReportsScreen() {
 
     for (const b of state.budgets) {
       const spent = state.transactions
-        .filter(t => t.type === 'EXPENSE' && t.categoryId === b.categoryId && t.date >= startOfMonthTs)
+        .filter(t => countsAsExpense(t, cashflow) && t.categoryId === b.categoryId && t.date >= startOfMonthTs)
         .reduce((sum, t) => sum + t.amount, 0);
       const ratio = b.limit > 0 ? spent / b.limit : 0;
       if (ratio > worstRatio) {
@@ -476,7 +487,7 @@ export function ReportsScreen() {
       luxurySub,
       tips,
     };
-  }, [state.accounts, state.transactions, state.budgets, state.recurring, state.customCategories]);
+  }, [state.accounts, state.transactions, state.budgets, state.recurring, state.customCategories, cashflow]);
 
   const yAxisLabels = useMemo(() => {
     return [maxVal, maxVal * 0.66, maxVal * 0.33, 0];

@@ -4,6 +4,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { catById, subscriptionBrandFor } from '../data/catalog';
 import { fmtMXN } from '../data/format';
 import { calculateStatementBalance, nextDueAfter } from '../data/selectors';
+import { addDays } from '../utils/dates';
 import { Recurring, RecurringFrequency } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
@@ -33,7 +34,7 @@ function fmtNextDate(ms: number | null): string {
   const sameYear = d.getFullYear() === now.getFullYear();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   if (ms === today) return 'Hoy';
-  if (ms === today + 86400000) return 'Mañana';
+  if (ms === addDays(today, 1)) return 'Mañana';
   const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
   const base = `${d.getDate()} ${months[d.getMonth()]}`;
   return sameYear ? base : `${base} ${d.getFullYear()}`;

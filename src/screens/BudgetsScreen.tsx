@@ -25,7 +25,8 @@ const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 
 const MONTHS_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const DAYS_OF_WEEK = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
 
-import { getPeriodBounds, spentInPeriod } from '../utils/budget';
+import { computeBudgetProgress, getPeriodBounds, spentInPeriod } from '../utils/budget';
+import { createdAtFromId, createId } from '../utils/id';
 
 export function BudgetsScreen() {
   const { t } = useTheme();
@@ -147,7 +148,7 @@ export function BudgetsScreen() {
   const data = useMemo(() => state.budgets.map(b => {
     const cat = catById(b.categoryId, state.customCategories);
     const isAdmin = state.profile?.phone === '12345678123';
-    const createdTime = parseInt(b.id.replace('budget-', '')) || 0;
+    const createdTime = createdAtFromId(b.id, 'budget') ?? 0;
     const { currentStart, currentEnd, prevStart, prevEnd, daysRemaining, periodLabel } = getPeriodBounds(
       b.period,
       Date.now(),
@@ -163,17 +164,14 @@ export function BudgetsScreen() {
     );
     const hasPreviousPeriod = isAdmin ? true : (createdTime < currentStart);
 
-    const spent = spentInPeriod(state.transactions, b.categoryId, currentStart, currentEnd);
-    const realPrevSpent = spentInPeriod(state.transactions, b.categoryId, prevStart, prevEnd);
+    const spent = spentInPeriod(state.transactions, b.categoryId, currentStart, currentEnd, state.accounts);
+    const realPrevSpent = spentInPeriod(state.transactions, b.categoryId, prevStart, prevEnd, state.accounts);
     const prevSpent = hasPreviousPeriod
       ? (realPrevSpent || (isAdmin ? 0 : undefined))
       : undefined;
-    const effectiveLimit = b.limit + (b.rollover || 0);
-    
-    const over = spent > b.limit;
-    const pct = b.limit > 0 ? (spent / b.limit) * 100 : 0;
-    const remaining = over ? (spent - b.limit) : (effectiveLimit - spent);
-    
+    // Mismo criterio que las alertas in-app: límite efectivo = límite + rollover.
+    const { effectiveLimit, over, pct, remaining } = computeBudgetProgress(b, spent);
+
     return {
       ...b,
       cat,
@@ -277,7 +275,7 @@ export function BudgetsScreen() {
       dispatch({ type: 'UPDATE_BUDGET', budget });
     } else {
       const budget: Budget = {
-        id: 'budget-' + Date.now(),
+        id: createId('budget'),
         categoryId: selectedCategoryId,
         limit: limitCents,
         period: selectedPeriod,
@@ -324,20 +322,18 @@ export function BudgetsScreen() {
     const catName = cat ? cat.name : '';
 
     const tx = {
-      id: 'tx-' + Date.now(),
+      id: createId('tx'),
       type: 'TRANSFER' as const,
       amount: amountCents,
       date: Date.now(),
       accountId: accountId,
-      destinationAccountId: goal.accountId,
+      destinationAccountId: goal.accountId || accountId,
       destinationGoalId: goal.id,
       note: `Ahorro de sobrante de presupuesto: ${catName}`,
     };
 
+    // El reducer acredita la meta vía destinationGoalId (efecto simétrico al borrar/editar).
     dispatch({ type: 'ADD_TX', tx });
-    
-    const updatedGoal = { ...goal, current: Math.min(goal.target, goal.current + amountCents) };
-    dispatch({ type: 'UPDATE_GOAL', goal: updatedGoal });
 
     const updatedBudget = {
       ...editingBudget,
@@ -500,7 +496,7 @@ export function BudgetsScreen() {
           ) : (
             <View style={{ gap: 10, marginTop: 12 }}>
               {data.map(b => {
-                const over = b.pct >= 100;
+                const over = b.over;
                 const warn = b.pct >= 80;
                 const pctColor = over ? t.rose : warn ? t.orange : t.textMuted;
                 const barColor = over ? 'rose' : warn ? 'orange' : b.cat?.color;
@@ -634,9 +630,9 @@ export function BudgetsScreen() {
                 </View>
                 <View style={{
                   paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8,
-                  backgroundColor: softFor(t, budgetData.pct >= 100 ? 'rose' : 'indigo'),
+                  backgroundColor: softFor(t, budgetData.over ? 'rose' : 'indigo'),
                 }}>
-                  <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, color: budgetData.pct >= 100 ? t.rose : t.indigo }}>
+                  <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, color: budgetData.over ? t.rose : t.indigo }}>
                     {budgetData.pct.toFixed(0)}%
                   </Text>
                 </View>
@@ -646,7 +642,7 @@ export function BudgetsScreen() {
               {(() => {
                 const pct = budgetData.pct;
                 const catColor = budgetData.cat?.color || 'indigo';
-                const c = pct >= 100 ? t.rose : pct >= 80 ? t.orange : colorFor(t, catColor);
+                const c = budgetData.over ? t.rose : pct >= 80 ? t.orange : colorFor(t, catColor);
                 const soft = pct >= 100 ? softFor(t, 'rose') : pct >= 80 ? softFor(t, 'orange') : softFor(t, catColor);
                 
                 return (

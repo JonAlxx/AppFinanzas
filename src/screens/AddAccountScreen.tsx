@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
-import { Image, Pressable, ScrollView, Text, TextInput, View, KeyboardAvoidingView, Platform, Modal, Alert } from 'react-native';
+import { Image, Pressable, ScrollView, Switch, Text, TextInput, View, KeyboardAvoidingView, Platform, Modal, Alert } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { BRANDS } from '../data/catalog';
-import { calculateStatementBalance } from '../data/selectors';
-import { Account, AccountType, NetworkType, Recurring } from '../data/types';
+import { Account, AccountType, NetworkType } from '../data/types';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
+import { createId } from '../utils/id';
 import { colorFor, softFor } from '../theme/theme';
 
 import { BankCard } from '../components/BankCard';
@@ -60,6 +60,8 @@ export function AddAccountScreen({ editingId }: AddAccountScreenProps) {
   const [network, setNetwork] = useState<NetworkType | null>(editing?.network || null);
   const [statementDay, setStatementDay] = useState(editing?.statementDay ? String(editing.statementDay) : '');
   const [paymentDay, setPaymentDay] = useState(editing?.paymentDay ? String(editing.paymentDay) : '');
+  // undefined en cuentas existentes = activo (retrocompatible).
+  const [autoPayReminder, setAutoPayReminder] = useState(editing?.autoPayReminder !== false);
   const [customBrandName, setCustomBrandName] = useState(editing?.customBrandName || '');
   const [customBrandColor, setCustomBrandColor] = useState(() => {
     if (editing?.customBrandColor) {
@@ -171,7 +173,7 @@ export function AddAccountScreen({ editingId }: AddAccountScreenProps) {
     }
     
     const newAcc: Account = {
-      id: editing?.id || ('acc-' + Date.now()),
+      id: editing?.id || createId('acc'),
       name,
       type,
       initial: Math.round(finalInitial * 100),
@@ -190,35 +192,21 @@ export function AddAccountScreen({ editingId }: AddAccountScreenProps) {
     
     if (isCC) {
       if (limitCents !== undefined) newAcc.limit = limitCents;
-      if (statementDay) newAcc.statementDay = parseInt(statementDay);
-      if (paymentDay) newAcc.paymentDay = parseInt(paymentDay);
+      if (statementDay) newAcc.statementDay = parseInt(statementDay, 10);
+      if (paymentDay) newAcc.paymentDay = parseInt(paymentDay, 10);
+      newAcc.autoPayReminder = autoPayReminder;
+      // Datos que no están en este formulario (capturados en el detalle de la tarjeta).
+      if (editing?.type === 'CREDIT_CARD') {
+        newAcc.statementBalance = editing.statementBalance;
+        newAcc.statementBalanceSetAt = editing.statementBalanceSetAt;
+        newAcc.statementMinimumPayment = editing.statementMinimumPayment;
+        newAcc.interestRate = editing.interestRate;
+      }
     }
 
+    // La regla automática la crea/actualiza/elimina `syncAutoCreditCardRule` según
+    // paymentDay + autoPayReminder (fuente única; evita reglas duplicadas).
     dispatch({ type: editing ? 'UPDATE_ACC' : 'ADD_ACC', acc: newAcc });
-
-    if (isCC && newAcc.paymentDay) {
-      const statementBal = calculateStatementBalance(newAcc, state.transactions);
-      const existingRec = state.recurring.find(r => r.autoCreditCardId === newAcc.id);
-
-      const recRule: Recurring = {
-        id: existingRec?.id || ('rec-cc-' + newAcc.id),
-        type: 'EXPENSE',
-        amount: statementBal,
-        accountId: newAcc.id,
-        categoryId: 'cat-debt',
-        note: `Pago de Tarjeta ${newAcc.name}`,
-        frequency: 'monthly',
-        dayOfMonth: newAcc.paymentDay,
-        startDate: Date.now(),
-        active: true,
-        autoCreditCardId: newAcc.id,
-      };
-
-      dispatch({
-        type: existingRec ? 'UPDATE_RECURRING' : 'ADD_RECURRING',
-        rule: recRule,
-      });
-    }
 
     back();
   }
@@ -635,6 +623,31 @@ export function AddAccountScreen({ editingId }: AddAccountScreenProps) {
                 </View>
               </View>
 
+              {/* Recordatorio automático de pago (regla recurrente ligada a la TDC) */}
+              <View style={{
+                flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 16,
+                padding: 12, borderRadius: 12, backgroundColor: t.surfaceAlt,
+                borderWidth: 1, borderColor: t.border,
+              }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: t.text }}>
+                    Recordatorio automático de pago
+                  </Text>
+                  <Text style={{ fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, color: t.textMuted, marginTop: 2 }}>
+                    {paymentDay
+                      ? `Crea un recordatorio mensual el día ${paymentDay} con tu pago para no generar intereses.`
+                      : 'Requiere un día de pago.'}
+                  </Text>
+                </View>
+                <Switch
+                  value={autoPayReminder}
+                  onValueChange={setAutoPayReminder}
+                  trackColor={{ false: t.border, true: t.indigo }}
+                  thumbColor="#fff"
+                  accessibilityLabel="Recordatorio automático de pago"
+                />
+              </View>
+
 
               {limit ? (
                 <Text style={{
@@ -838,7 +851,7 @@ export function AddAccountScreen({ editingId }: AddAccountScreenProps) {
                     }
                     setEditingBrandId(null);
                   } else {
-                    const newId = `brand-custom-${Date.now()}`;
+                    const newId = createId('brand-custom');
                     const newBrand = {
                       id: newId,
                       name: modalName.trim(),

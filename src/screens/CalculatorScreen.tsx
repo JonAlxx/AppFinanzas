@@ -7,6 +7,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
+import { createId } from '../utils/id';
+import { addDays } from '../utils/dates';
 import { fmtMXN } from '../data/format';
 import { computeAccountBalance } from '../data/selectors';
 import { colorFor, softFor } from '../theme/theme';
@@ -42,8 +44,8 @@ function fmtSimDate(ms: number): string {
   const targetDate = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   
   if (targetDate === today) return 'Hoy';
-  if (targetDate === today + 86400000) return 'Mañana';
-  if (targetDate === today - 86400000) return 'Ayer';
+  if (targetDate === addDays(today, 1)) return 'Mañana';
+  if (targetDate === addDays(today, -1)) return 'Ayer';
   
   const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
   const base = `${d.getDate()} ${months[d.getMonth()]}`;
@@ -193,7 +195,7 @@ export function CalculatorScreen() {
       setEditingSimItemId(null);
     } else {
       const newItem: SimulatedItem = {
-        id: 'sim-' + Date.now(),
+        id: createId('sim'),
         note: newItemNote.trim(),
         amount: Math.round(amt * 100),
         type: newItemType,
@@ -264,7 +266,7 @@ export function CalculatorScreen() {
               if (isFuture) {
                 // Future dates are saved as one-time recurring rules so the user can confirm them when the day arrives
                 const rule = {
-                  id: 'rec-sim-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).substring(2, 6),
+                  id: createId('rec-sim'),
                   type: item.type as 'INCOME' | 'EXPENSE',
                   amount: item.amount,
                   accountId: item.accountId,
@@ -280,7 +282,7 @@ export function CalculatorScreen() {
               } else {
                 // Past or today's dates are registered as real transactions immediately
                 const tx = {
-                  id: 'tx-sim-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).substring(2, 6),
+                  id: createId('tx-sim'),
                   type: item.type,
                   amount: item.amount,
                   date: item.date,

@@ -5,6 +5,7 @@ import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
 import { colorFor, softFor } from '../theme/theme';
 import { SavingsGoal } from '../data/types';
+import { createId } from '../utils/id';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { Card } from '../components/Card';
 import { Icon, IconName } from '../icons/Icon';
@@ -94,7 +95,9 @@ export function AddGoalScreen({ editingId }: AddGoalScreenProps) {
     const showYieldsOption = selectedAcc?.type !== 'CASH' && selectedAcc?.type !== 'DIGITAL_WALLET';
 
     const goalObj: SavingsGoal = {
-      id: editing?.id || 'goal-' + Date.now(),
+      // Al editar se conserva el estado de completada.
+      ...(editing ? { completed: editing.completed, completedDate: editing.completedDate } : {}),
+      id: editing?.id || createId('goal'),
       name: name.trim(),
       target: Math.round(targetVal * 100),
       current: Math.round(currentVal * 100),
@@ -108,9 +111,10 @@ export function AddGoalScreen({ editingId }: AddGoalScreenProps) {
     };
 
     // If editing, account changed, and there are savings, move the savings between accounts
-    if (editing && editing.accountId !== accountId && editing.current > 0) {
+    // Si la cuenta anterior fue eliminada (accountId undefined) no hay saldo que mover.
+    if (editing && editing.accountId && editing.accountId !== accountId && editing.current > 0) {
       const transferTx = {
-        id: 'tx-realloc-' + Date.now(),
+        id: createId('tx-realloc'),
         type: 'TRANSFER' as const,
         amount: editing.current,
         date: Date.now(),
