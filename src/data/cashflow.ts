@@ -114,17 +114,17 @@ export function isDebtPaymentTransaction(tx: Transaction, ctx: CashflowContext):
   return tx.type === 'INCOME' && tx.categoryId === DEBT_CATEGORY_ID;
 }
 
-/** Movimiento que no es ingreso ni gasto real (transferencias y pagos de deuda). */
+/** Movimiento que no es ingreso ni gasto real (transferencias, pagos de deuda y ajustes). */
 export function isInternalMovement(tx: Transaction, ctx: CashflowContext): boolean {
-  return tx.type === 'TRANSFER' || isDebtPaymentTransaction(tx, ctx);
+  return tx.type === 'TRANSFER' || tx.excludeFromReports === true || isDebtPaymentTransaction(tx, ctx);
 }
 
 export function countsAsIncome(tx: Transaction, ctx: CashflowContext): boolean {
-  return tx.type === 'INCOME' && !isDebtPaymentTransaction(tx, ctx);
+  return tx.type === 'INCOME' && tx.excludeFromReports !== true && !isDebtPaymentTransaction(tx, ctx);
 }
 
 export function countsAsExpense(tx: Transaction, ctx: CashflowContext): boolean {
-  return tx.type === 'EXPENSE' && !isDebtPaymentTransaction(tx, ctx);
+  return tx.type === 'EXPENSE' && tx.excludeFromReports !== true && !isDebtPaymentTransaction(tx, ctx);
 }
 
 /**

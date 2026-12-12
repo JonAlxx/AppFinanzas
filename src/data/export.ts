@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Account, AppState, Category, Transaction } from './types';
 import { catById } from './catalog';
+import { buildBackupPayload } from './importState';
 
 function csvEscape(value: string | number | null | undefined): string {
   if (value == null) return '';
@@ -75,7 +76,8 @@ export async function exportAppStateJSON(
   state: AppState,
 ): Promise<{ ok: true; uri: string } | { ok: false; error: string }> {
   try {
-    const json = JSON.stringify(state, null, 2);
+    // Sin bandeja de notificaciones efímera, con alertLog podado y metadatos de versión.
+    const json = JSON.stringify(buildBackupPayload(state), null, 2);
     const stamp = new Date().toISOString().slice(0, 10);
     const filename = `finanzas-respaldo-${stamp}.json`;
     const docDir = (FileSystem as any).documentDirectory as string | null;

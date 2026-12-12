@@ -73,6 +73,11 @@ export interface Transaction {
   isEarlySettled?: boolean; // True if the installment purchase was settled early / paid off completely
   settledByTxId?: string; // Optional payment transaction ID that triggered early settlement
   transferPairId?: string; // Optional linked pair ID for paired payment transactions
+  /**
+   * Ajuste contable (p. ej. transferencia convertida al borrar una cuenta): mueve el saldo
+   * pero NO cuenta como ingreso/gasto en reportes. `undefined` = cuenta normalmente.
+   */
+  excludeFromReports?: boolean;
 }
 
 export interface Budget {

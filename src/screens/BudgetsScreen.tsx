@@ -147,7 +147,6 @@ export function BudgetsScreen() {
 
   const data = useMemo(() => state.budgets.map(b => {
     const cat = catById(b.categoryId, state.customCategories);
-    const isAdmin = state.profile?.phone === '12345678123';
     const createdTime = createdAtFromId(b.id, 'budget') ?? 0;
     const { currentStart, currentEnd, prevStart, prevEnd, daysRemaining, periodLabel } = getPeriodBounds(
       b.period,
@@ -162,12 +161,12 @@ export function BudgetsScreen() {
       b.customStartDate,
       b.customWeekStartDay
     );
-    const hasPreviousPeriod = isAdmin ? true : (createdTime < currentStart);
+    const hasPreviousPeriod = createdTime < currentStart;
 
     const spent = spentInPeriod(state.transactions, b.categoryId, currentStart, currentEnd, state.accounts);
     const realPrevSpent = spentInPeriod(state.transactions, b.categoryId, prevStart, prevEnd, state.accounts);
     const prevSpent = hasPreviousPeriod
-      ? (realPrevSpent || (isAdmin ? 0 : undefined))
+      ? (realPrevSpent || undefined)
       : undefined;
     // Mismo criterio que las alertas in-app: límite efectivo = límite + rollover.
     const { effectiveLimit, over, pct, remaining } = computeBudgetProgress(b, spent);

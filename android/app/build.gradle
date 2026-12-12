@@ -81,6 +81,19 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+/**
+ * Firma release opcional por variables de entorno. Si falta cualquiera (o el archivo no existe),
+ * el release se firma con debug.keystore como hasta v1.0.25.
+ */
+def releaseSigningEnv = ['RELEASE_STORE_FILE', 'RELEASE_STORE_PASSWORD', 'RELEASE_KEY_ALIAS', 'RELEASE_KEY_PASSWORD']
+def hasReleaseSigning = releaseSigningEnv.every { System.getenv(it)?.trim() } &&
+        file(System.getenv('RELEASE_STORE_FILE')).exists()
+if (hasReleaseSigning) {
+    logger.lifecycle("Release signing: keystore privado (RELEASE_STORE_FILE)")
+} else {
+    logger.lifecycle("Release signing: fallback a debug.keystore (variables RELEASE_* no definidas)")
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -92,8 +105,8 @@ android {
         applicationId 'com.example.finanzaspersonales'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 25
-        versionName "1.0.25"
+        versionCode 26
+        versionName "1.0.26"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -104,15 +117,25 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Firma de producción: solo si están las 4 variables de entorno (CI con GitHub Secrets).
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(System.getenv('RELEASE_STORE_FILE'))
+                storePassword System.getenv('RELEASE_STORE_PASSWORD')
+                keyAlias System.getenv('RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('RELEASE_KEY_PASSWORD')
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Keystore privado si está configurado; si no, fallback a debug para poder instalar la
+            // actualización encima del APK actual (mismo certificado) sin desinstalar.
+            // OJO: cambiar de firma debug a release obliga a desinstalar una vez (Android lo exige).
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds

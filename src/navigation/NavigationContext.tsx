@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { BackHandler, Linking } from 'react-native';
 import { Route, BOTTOM_TABS } from './routes';
+import { startDeepLinkTracking, subscribeDeepLinks } from './deepLinks';
 
 export interface NavigationContextValue {
   route: Route;
@@ -19,18 +20,11 @@ export function NavigationProvider({
   const [history, setHistory] = useState<Route[]>([initial]);
   const route = history[history.length - 1];
 
-  // Deep Link handler for Widget tap (+ Registrar Gasto)
+  // Deep links (widget "+ Registrar"): la URL inicial se consume una sola vez por proceso
+  // (deepLinks.ts), así un remontaje tras LockScreen no vuelve a abrir "Registrar Gasto".
   useEffect(() => {
-    const handleUrl = (url: string | null) => {
-      if (!url) return;
-      if (url.includes('add-transaction')) {
-        setHistory([{ screen: 'dashboard' }, { screen: 'add-transaction', type: 'EXPENSE' } as Route]);
-      }
-    };
-
-    Linking.getInitialURL().then(handleUrl).catch(() => {});
-    const sub = Linking.addEventListener('url', event => handleUrl(event.url));
-    return () => sub.remove();
+    startDeepLinkTracking(Linking);
+    return subscribeDeepLinks(routes => setHistory(routes));
   }, []);
 
   const navigate = (r: Route | Route['screen']) => {

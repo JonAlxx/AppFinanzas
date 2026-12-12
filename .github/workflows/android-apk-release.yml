@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to publish, for example v1.0.3"
         required: true
-        default: "v1.0.25"
+        default: "v1.0.26"
 
 permissions:
   contents: write
@@ -38,11 +38,47 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Opcional: firma con keystore privado si existe el secret ANDROID_KEYSTORE_BASE64.
+      # Sin él, build.gradle hace fallback a debug.keystore (compatible con el APK ya instalado).
+      - name: Prepare release keystore (optional)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 no configurado: el APK se firmará con debug.keystore."
+            exit 0
+          fi
+          # Con keystore pero sin credenciales completas, fallar en lugar de firmar con debug en silencio.
+          for v in RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!v:-}" ]; then
+              echo "Falta el secret $v para firmar con el keystore privado." >&2
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          # Solo la ruta va a GITHUB_ENV; las contraseñas se pasan directo desde secrets al build.
+          echo "RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "Keystore privado preparado."
+
       - name: Build release APK
         working-directory: android
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Prepare APK
         id: apk

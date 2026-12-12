@@ -71,6 +71,8 @@ export function planAccountDeletion(state: AppState, accountId: string): Account
           destinationAccountId: null,
           categoryId: null,
           note: `${t.note || 'Transferencia'} (cuenta ${label} eliminada)`,
+          // Era una transferencia interna: conserva el saldo sin inflar reportes históricos.
+          excludeFromReports: true,
         };
         kept.push(converted);
         summary.convertedTransfers++;

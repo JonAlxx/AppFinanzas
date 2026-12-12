@@ -1,5 +1,6 @@
-import React from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { TEST_NOTIFICATION_DELAY_S, triggerTestNotification } from '../utils/notifications';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -187,6 +188,27 @@ export function NotificationSettingsScreen() {
   const { back } = useNavigation();
 
   const pushEnabled = state.pushNotificationsEnabled ?? true;
+  const [sendingTest, setSendingTest] = useState(false);
+
+  async function sendTestNotification() {
+    setSendingTest(true);
+    try {
+      await triggerTestNotification(10_000, 'Prueba de recordatorio', false);
+      Alert.alert(
+        'Prueba programada',
+        `Recibirás una notificación de prueba en ${TEST_NOTIFICATION_DELAY_S} segundos. Puedes bloquear la pantalla o salir de la app para verla.`,
+      );
+    } catch (e: any) {
+      const msg = e?.message === 'notifications_permission_denied'
+        ? 'Activa las notificaciones de la app en los ajustes del sistema para recibir alertas.'
+        : e?.message === 'notifications_unsupported'
+          ? 'Las notificaciones no están disponibles en esta plataforma.'
+          : 'No se pudo programar la notificación de prueba.';
+      Alert.alert('No se pudo enviar', msg);
+    } finally {
+      setSendingTest(false);
+    }
+  }
   const daysBefore = state.notificationDaysBefore ?? 3;
   const hour = state.notificationHour ?? 9;
   const minute = state.notificationMinute ?? 0;
@@ -480,6 +502,27 @@ export function NotificationSettingsScreen() {
             </Text>
           </View>
         )}
+
+        {/* Prueba de notificación (antes oculta en un panel de administrador) */}
+        {pushEnabled ? (
+          <Pressable
+            onPress={sendTestNotification}
+            disabled={sendingTest}
+            accessibilityRole="button"
+            accessibilityLabel={`Enviar notificación de prueba en ${TEST_NOTIFICATION_DELAY_S} segundos`}
+            style={({ pressed }) => [{
+              marginTop: 16, paddingVertical: 14, borderRadius: 16, alignItems: 'center',
+              flexDirection: 'row', justifyContent: 'center', gap: 8,
+              backgroundColor: softFor(t, 'indigo'), borderWidth: 1, borderColor: t.indigo,
+              opacity: sendingTest ? 0.6 : pressed ? 0.85 : 1,
+            }]}
+          >
+            <Icon name="bell" size={16} color={t.indigo} />
+            <Text style={{ fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 13, color: t.indigo }}>
+              Probar notificación ({TEST_NOTIFICATION_DELAY_S}s)
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
     </View>
   );

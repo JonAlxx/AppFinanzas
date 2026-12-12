@@ -50,9 +50,11 @@ class WidgetExpensesProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_expenses_container, pendingIntent)
 
             // Deep link intent for + Registrar Gasto button
-            val addIntent = Intent(Intent.ACTION_VIEW, Uri.parse("finanzasapp://add-transaction"), context, MainActivity::class.java).apply {
+            // `source=widget` identifica el origen; JS reconoce la ruta ignorando la query.
+            // MainActivity limpia esta URI si la tarea se relanza desde Recientes.
+            val addIntent = Intent(Intent.ACTION_VIEW, Uri.parse("finanzasapp://add-transaction?source=widget"), context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("action", "ADD_TRANSACTION")
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, "ADD_TRANSACTION")
             }
             val addPendingIntent = PendingIntent.getActivity(
                 context,

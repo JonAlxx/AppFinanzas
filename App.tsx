@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StatusBar, View, LogBox } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState as RNAppState, Keyboard, Linking, StatusBar, StyleSheet, View, LogBox } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';
 
@@ -29,8 +29,13 @@ import { LockScreen } from './src/screens/LockScreen';
 import { AppState } from './src/data/types';
 import { Route } from './src/navigation/routes';
 import { setCurrency } from './src/data/format';
+import { startDeepLinkTracking } from './src/navigation/deepLinks';
+import { shouldRelock } from './src/security/lockPolicy';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+// Captura deep links desde el arranque (incluso si la app inicia bloqueada u en onboarding).
+startDeepLinkTracking(Linking);
 
 function ThemedApp({ initialRoute }: { initialRoute: Route }) {
   const { state } = useAppState();
@@ -85,20 +90,57 @@ function AppContent({
   onOnboardingDone: () => void;
 }) {
   const { state } = useAppState();
+  // Arranque en frío: bloqueado si el bloqueo está activo. Activarlo dentro de la app NO bloquea
+  // de inmediato: `unlocked` ya es true y solo cambia al volver de background (>= 30 s).
   const [unlocked, setUnlocked] = useState(!state.biometricLock);
+  const lockEnabledRef = useRef(state.biometricLock);
+  lockEnabledRef.current = state.biometricLock;
+  const backgroundedAt = useRef<number | null>(null);
 
-  // Sync currency formatter once
   useEffect(() => {
-    setCurrency(state.currency || 'MXN');
-  }, [state.currency]);
+    const sub = RNAppState.addEventListener('change', next => {
+      if (next === 'background') {
+        // 'inactive' (diálogos del sistema, prompt biométrico) no cuenta.
+        backgroundedAt.current = lockEnabledRef.current ? Date.now() : null;
+      } else if (next === 'active') {
+        const since = backgroundedAt.current;
+        backgroundedAt.current = null;
+        if (shouldRelock(lockEnabledRef.current, since, Date.now())) {
+          Keyboard.dismiss();
+          setUnlocked(false);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Si el usuario desactiva el bloqueo, no debe quedar bloqueado.
+  useEffect(() => {
+    if (!state.biometricLock) setUnlocked(true);
+  }, [state.biometricLock]);
 
   if (showOnboarding) {
     return <ThemedOnboarding onComplete={onOnboardingDone} />;
   }
-  if (state.biometricLock && !unlocked) {
-    return <ThemedLock onUnlock={() => setUnlocked(true)} />;
-  }
-  return <ThemedApp initialRoute={{ screen: 'dashboard' }} />;
+  const locked = state.biometricLock && !unlocked;
+  // La app permanece montada bajo el bloqueo: se conserva la navegación (y un formulario a medias)
+  // y un deep link recibido estando bloqueada se aplica al desbloquear.
+  return (
+    <View style={{ flex: 1 }}>
+      <View
+        style={{ flex: 1 }}
+        importantForAccessibility={locked ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={locked}
+      >
+        <ThemedApp initialRoute={{ screen: 'dashboard' }} />
+      </View>
+      {locked ? (
+        <View style={StyleSheet.absoluteFill}>
+          <ThemedLock onUnlock={() => setUnlocked(true)} />
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 export default function App() {

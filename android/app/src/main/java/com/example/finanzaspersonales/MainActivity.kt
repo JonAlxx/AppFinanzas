@@ -1,6 +1,7 @@
 package com.example.finanzaspersonales
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 
@@ -20,7 +21,37 @@ class MainActivity : ReactActivity() {
     // @generated begin expo-splashscreen - expo prebuild (DO NOT MODIFY) sync-f3ff59a738c56c9a6119210cb55f0b613eb8b6af
     SplashScreenManager.registerOnActivity(this)
     // @generated end expo-splashscreen
+    // Antes de que React Native lea el Intent (Linking.getInitialURL).
+    stripStaleDeepLink(intent)
     super.onCreate(null)
+  }
+
+  /**
+   * singleTask: cada nuevo Intent (launcher, widget sin URI, widget "+ Registrar") reemplaza al
+   * anterior. Sin setIntent(), getIntent() conservaría el deep link viejo y
+   * Linking.getInitialURL() lo devolvería otra vez al remontar la UI.
+   */
+  override fun onNewIntent(intent: Intent) {
+    stripStaleDeepLink(intent)
+    super.onNewIntent(intent)
+    setIntent(intent)
+  }
+
+  /**
+   * Al relanzar desde Recientes, Android reentrega el Intent original de la tarea (que puede ser
+   * finanzasapp://add-transaction). Ese relanzamiento no es un toque nuevo: se limpia la URI.
+   */
+  private fun stripStaleDeepLink(intent: Intent?) {
+    if (intent == null) return
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+      intent.data = null
+      intent.removeExtra(EXTRA_WIDGET_ACTION)
+    }
+  }
+
+  companion object {
+    /** Extra que agrega WidgetExpensesProvider al botón "+ Registrar". */
+    const val EXTRA_WIDGET_ACTION = "action"
   }
 
   /**

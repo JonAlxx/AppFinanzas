@@ -6,11 +6,11 @@ import * as FileSystem from 'expo-file-system/legacy';
 
 import { DEFAULT_CATEGORIES } from '../data/catalog';
 import { exportAppStateJSON, exportTransactionsCSV } from '../data/export';
+import { describeImportReport, MAX_BACKUP_BYTES, sanitizeImportedState } from '../data/importState';
 import { useAppState } from '../state/AppStateContext';
 import { useNavigation } from '../navigation/NavigationContext';
 import { useTheme } from '../theme/ThemeContext';
 import { colorFor, softFor } from '../theme/theme';
-import { TEST_NOTIFICATION_DELAY_S, triggerTestNotification } from '../utils/notifications';
 
 import { Card } from '../components/Card';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -106,12 +106,6 @@ export function SettingsScreen() {
   const [showCurrencySheet, setShowCurrencySheet] = useState(false);
   const [showExportSheet, setShowExportSheet] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [showAdminSheet, setShowAdminSheet] = useState(false);
-  const [adminAmount, setAdminAmount] = useState('500');
-  const [adminNote, setAdminNote] = useState('Prueba de nómina');
-  const [adminIsIncome, setAdminIsIncome] = useState(true);
-
-  const isAdmin = state.profile?.phone === '12345678123';
 
   const totalCategories = DEFAULT_CATEGORIES.length + state.customCategories.length;
   const customCount = state.customCategories.length;
@@ -136,18 +130,34 @@ export function SettingsScreen() {
                 return;
               }
               const asset = result.assets[0];
+              if (typeof asset.size === 'number' && asset.size > MAX_BACKUP_BYTES) {
+                Alert.alert('Archivo demasiado grande', 'El respaldo supera 20 MB y no parece ser de esta aplicación.');
+                return;
+              }
               const fileContent = await (FileSystem as any).readAsStringAsync(asset.uri, { encoding: 'utf8' });
-              const data = JSON.parse(fileContent);
-
-              // Validar formato básico
-              if (!data || typeof data !== 'object' || !Array.isArray(data.accounts) || !Array.isArray(data.transactions)) {
-                Alert.alert('Error', 'El archivo seleccionado no es una copia de seguridad válida de esta aplicación.');
+              let data: unknown;
+              try {
+                data = JSON.parse(fileContent);
+              } catch {
+                Alert.alert('Archivo inválido', 'El archivo seleccionado no es un JSON válido.');
                 return;
               }
 
-              // Importar datos
-              dispatch({ type: 'IMPORT_STATE', state: data });
-              Alert.alert('Éxito', 'Toda tu información ha sido restaurada con éxito.');
+              // Validación + sanitización estricta + migraciones (src/data/importState.ts).
+              const sanitized = sanitizeImportedState(data);
+              if (!sanitized.ok) {
+                Alert.alert('No se pudo importar', sanitized.error);
+                return;
+              }
+
+              dispatch({ type: 'IMPORT_STATE', state: sanitized.state });
+              const fixes = describeImportReport(sanitized.report);
+              Alert.alert(
+                'Respaldo restaurado',
+                fixes
+                  ? `Tu información se restauró. Se corrigieron datos dañados:\n\n${fixes}`
+                  : 'Toda tu información ha sido restaurada con éxito.',
+              );
             } catch (e: any) {
               Alert.alert('Error al importar', e?.message || 'Asegúrate de haber seleccionado un archivo JSON de copia de seguridad válido.');
             }
@@ -239,16 +249,6 @@ export function SettingsScreen() {
             }
             onPress={() => navigate('notification-settings')}
           />
-          {isAdmin ? (
-            <>
-              <Divider />
-              <Row
-                icon="shield" color="indigo" title="Opciones de Administrador"
-                value="Panel de pruebas de notificaciones"
-                onPress={() => setShowAdminSheet(true)}
-              />
-            </>
-          ) : null}
           <Divider />
           <Row
             icon="globe" color="teal" title="Moneda"
@@ -306,7 +306,7 @@ export function SettingsScreen() {
         <Text style={{
           textAlign: 'center', marginTop: 14,
           fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, color: t.textSubtle,
-        }}>Finanzas Personales · v1.0.25</Text>
+        }}>Finanzas Personales · v1.0.26</Text>
       </ScrollView>
 
       {/* Currency picker sheet */}
@@ -449,145 +449,6 @@ export function SettingsScreen() {
             </Pressable>
           </View>
         </View>
-      </Sheet>
-
-      {/* Admin Panel Sheet */}
-      <Sheet open={showAdminSheet} onClose={() => setShowAdminSheet(false)} height="65%">
-        <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
-          <Text style={{
-            fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 18, color: t.text,
-            letterSpacing: -0.3, marginBottom: 10,
-          }}>Panel de Administrador</Text>
-          <Text style={{
-            fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, color: t.textMuted,
-            marginBottom: 16, lineHeight: 16,
-          }}>
-            Prueba de inmediato el funcionamiento de las notificaciones nativas en el dispositivo. Al presionar el botón, se disparará una alerta de prueba en 2 segundos.
-          </Text>
-
-          {/* Type Selector (Ingreso / Gasto) */}
-          <Text style={{
-            fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, color: t.textMuted,
-            letterSpacing: 0.3, marginBottom: 6,
-          }}>TIPO DE MOVIMIENTO</Text>
-          <View style={{ flexDirection: 'row', gap: 6, marginBottom: 14 }}>
-            <Pressable
-              onPress={() => setAdminIsIncome(true)}
-              style={{
-                flex: 1, paddingVertical: 10, borderRadius: 10,
-                backgroundColor: adminIsIncome ? softFor(t, 'green') : t.surfaceAlt,
-                borderWidth: 1, borderColor: adminIsIncome ? t.green : t.border,
-                alignItems: 'center',
-              }}
-            >
-              <Text style={{
-                fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12,
-                color: adminIsIncome ? t.green : t.text,
-              }}>Ingreso</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setAdminIsIncome(false)}
-              style={{
-                flex: 1, paddingVertical: 10, borderRadius: 10,
-                backgroundColor: !adminIsIncome ? softFor(t, 'rose') : t.surfaceAlt,
-                borderWidth: 1, borderColor: !adminIsIncome ? t.rose : t.border,
-                alignItems: 'center',
-              }}
-            >
-              <Text style={{
-                fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12,
-                color: !adminIsIncome ? t.rose : t.text,
-              }}>Gasto</Text>
-            </Pressable>
-          </View>
-
-          {/* Amount input */}
-          <Text style={{
-            fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, color: t.textMuted,
-            letterSpacing: 0.3, marginBottom: 6,
-          }}>MONTO A NOTIFICAR</Text>
-          <TextInput
-            value={adminAmount}
-            onChangeText={(v) => setAdminAmount(v.replace(/[^0-9.]/g, ''))}
-            keyboardType="decimal-pad"
-            placeholder="500"
-            placeholderTextColor={t.textMuted}
-            style={{
-              paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10,
-              backgroundColor: t.surfaceAlt, borderWidth: 1, borderColor: t.border,
-              color: t.text, fontSize: 14, fontFamily: 'PlusJakartaSans_600SemiBold',
-              marginBottom: 14,
-            }}
-          />
-
-          {/* Note input */}
-          <Text style={{
-            fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, color: t.textMuted,
-            letterSpacing: 0.3, marginBottom: 6,
-          }}>CONCEPTO / NOTA</Text>
-          <TextInput
-            value={adminNote}
-            onChangeText={setAdminNote}
-            placeholder="Ej. Nómina quincenal"
-            placeholderTextColor={t.textMuted}
-            style={{
-              paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10,
-              backgroundColor: t.surfaceAlt, borderWidth: 1, borderColor: t.border,
-              color: t.text, fontSize: 14, fontFamily: 'PlusJakartaSans_600SemiBold',
-              marginBottom: 20,
-            }}
-          />
-
-          {/* Test Button */}
-          <Pressable
-            onPress={async () => {
-              const amountVal = parseFloat(adminAmount) || 0;
-              if (amountVal <= 0) {
-                Alert.alert('Monto inválido', 'Por favor ingresa un monto mayor a 0.');
-                return;
-              }
-              try {
-                await triggerTestNotification(Math.round(amountVal * 100), adminNote, adminIsIncome);
-                Alert.alert(
-                  'Prueba programada',
-                  `La alerta de prueba se disparará en ${TEST_NOTIFICATION_DELAY_S} segundos. Bloquea tu pantalla o sal al inicio para verla.`,
-                  [{ text: 'Entendido' }]
-                );
-              } catch (e: any) {
-                if (e?.message === 'notifications_unsupported') {
-                  Alert.alert(
-                    'No disponible',
-                    'Las notificaciones nativas no están disponibles en esta plataforma.',
-                    [{ text: 'Aceptar' }]
-                  );
-                } else if (e?.message === 'notifications_permission_denied') {
-                  Alert.alert(
-                    'Permiso denegado',
-                    'Activa las notificaciones de la app en los ajustes del sistema para recibir alertas.',
-                    [{ text: 'Aceptar' }]
-                  );
-                } else {
-                  Alert.alert('Error al probar', e?.message || 'Ocurrió un error inesperado al programar la alerta.');
-                }
-              }
-            }}
-            style={({ pressed }) => [{
-              paddingVertical: 14,
-              borderRadius: 16,
-              backgroundColor: t.indigo,
-              alignItems: 'center',
-              opacity: pressed ? 0.85 : 1,
-            }]}
-          >
-            <Text style={{
-              fontFamily: 'PlusJakartaSans_800ExtraBold',
-              fontSize: 14,
-              color: '#fff',
-            }}>
-              Probar Notificación (2s)
-            </Text>
-          </Pressable>
-        </ScrollView>
       </Sheet>
     </View>
   );

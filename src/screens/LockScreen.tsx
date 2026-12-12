@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { BackHandler, Pressable, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as LocalAuthentication from 'expo-local-authentication';
 
@@ -34,6 +34,12 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
 
   useEffect(() => {
     prompt();
+  }, []);
+
+  // La app sigue montada debajo: el botón atrás no debe navegar la UI oculta.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => sub.remove();
   }, []);
 
   return (
